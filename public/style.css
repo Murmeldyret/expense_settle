@@ -1,0 +1,74 @@
+/* Responsive, mobile-first styling (smaller form, centered block, narrower on desktop) */
+body {
+    font-family: Arial, Helvetica, sans-serif;
+    line-height: 1.5;
+    margin: 0;
+    padding: 0;
+    background-color: #f9f9f9;
+}
+
+.container {
+    /* Centered horizontally on all devices */
+    margin: 0 auto;
+    /* Slightly narrower on desktop (90% of viewport), still fine on mobile */
+    width: 90%;
+    max-width: 90%;
+    padding: 0.6rem;
+    background-color: #fff;
+    box-shadow: 0 1.5px 8px rgba(0, 0, 0, 0.08);
+}
+
+h1 {
+    text-align: center;
+    margin-bottom: 0.6rem;
+    color: #333;
+}
+
+form {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+}
+
+label {
+    margin-bottom: 0.15rem;
+    font-weight: normal;
+    color: #555;
+}
+
+input[type="text"] {
+    width: 100%;
+    padding: 0.6rem;
+    border: 1px solid #ddd;
+    border-radius: 3px;
+    font-size: 0.95rem;
+    box-sizing: border-box;
+}
+
+input[type="text"]:focus {
+    outline: none;
+    border-color: #007bff;
+    box-shadow: 0 0 0 1.5px rgba(0, 123, 255, 0.2);
+}
+
+button {
+    width: 100%;
+    padding: 0.75rem;
+    background-color: #007bff;
+    color: white;
+    border: none;
+    border-radius: 3px;
+    font-size: 0.95rem;
+    cursor: pointer;
+}
+
+button:hover {
+    background-color: #0056b3;
+}
+
+#msg {
+    margin-top: 0.4rem;
+    font-size: 0.85rem;
+    color: #6c757d;
+    text-align: center;
+}
