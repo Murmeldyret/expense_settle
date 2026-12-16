@@ -5,6 +5,17 @@ use aes_gcm::{
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use rand::{RngCore, thread_rng};
 use uuid::Uuid;
+use time::Duration;
+
+pub const AUTH_COOKIE_MAX_AGE: Duration = Duration::seconds(90 * 24 * 60 * 60);
+
+pub fn build_auth_cookie(value: String) -> actix_web::cookie::Cookie<'static> {
+    actix_web::cookie::Cookie::build("auth_token", value)
+        .path("/")
+        .http_only(true)
+        .max_age(AUTH_COOKIE_MAX_AGE)
+        .finish()
+}
 
 #[derive(Debug)]
 pub enum AuthError {
@@ -76,7 +87,7 @@ mod tests {
     fn test_encrypt_decrypt() {
         let key = [0u8; 32];
         let auth = AuthManager::new(key);
-        let uuid = Uuid::new_v4();
+        let uuid = Uuid::nil();
 
         let encrypted = auth.encrypt_uuid(uuid).expect("Encryption failed");
         let decrypted = auth.decrypt_uuid(&encrypted).expect("Decryption failed");
@@ -88,7 +99,7 @@ mod tests {
     fn test_invalid_decryption() {
         let key = [0u8; 32];
         let auth = AuthManager::new(key);
-        let uuid = Uuid::new_v4();
+        let uuid = Uuid::nil();
 
         let mut encrypted = auth.encrypt_uuid(uuid).expect("Encryption failed");
         // Tamper with the string

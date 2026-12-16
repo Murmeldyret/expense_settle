@@ -1,18 +1,24 @@
 use std::sync::Arc;
+use std::env;
 
 use actix_web::{App, HttpServer, web};
 use duckdb::Connection;
 use r2d2::ManageConnection;
+use dotenvy::dotenv;
 
 mod calculation_alg;
 mod frontend;
+mod db;
 
 mod api;
 mod auth;
+mod middleware;
 
 #[actix_web::main]
 async fn main() -> std::io::Result<()> {
-    let mut local_data = dirs::data_local_dir().expect("Fuck");
+    dotenv().ok();
+
+    let mut local_data = dirs::data_local_dir().expect("Could not find local data directory");
     local_data.push("expense_settle");
 
     std::fs::create_dir_all(&local_data).unwrap();
@@ -24,7 +30,9 @@ async fn main() -> std::io::Result<()> {
     let mut conn = pool.connect().unwrap();
     migration(&mut conn);
 
-    let auth_key = [0u8; 32]; // In a real app, load this from an environment variable
+    let auth_key_str = env::var("AUTH_SECRET").expect("AUTH_SECRET environment variable must be set");
+    let auth_key = auth_key_str.as_bytes().to_vec().try_into().expect("AUTH_SECRET must be 32 bytes long");
+
     let auth_manager = std::sync::Arc::new(auth::AuthManager::new(auth_key));
 
     let host = "127.0.0.1";
@@ -35,7 +43,7 @@ async fn main() -> std::io::Result<()> {
         let app = App::new()
             .app_data(web::Data::new(pool.clone()))
             .app_data(web::Data::new(auth_manager.clone()))
-            .service(frontend::index);
+            .wrap(middleware::AuthRefresh);
         let app = frontend::setup_endpoints(app);
         let app = api::setup_endpoints(app);
 

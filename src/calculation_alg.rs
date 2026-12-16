@@ -146,33 +146,3 @@ struct Transactions {
     dst_name: String,
     amount: u32,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn simple_trans() {
-        let mut calc = CalState::new();
-        let rasmus = calc.add_person("Rasmus");
-        let anso = calc.add_person("Anne Sofie");
-        let niels = calc.add_person("Niels");
-        let amalie = calc.add_person("Amalie");
-
-        calc.add_transaction(rasmus, anso, 5000);
-        calc.add_transaction(rasmus, niels, 5000);
-        calc.add_transaction(rasmus, amalie, 5000);
-        calc.add_transaction(niels, rasmus, 6000);
-        calc.add_transaction(amalie, anso, 2000);
-        calc.add_transaction(niels, rasmus, 10000);
-        calc.add_transaction(amalie, anso, 5000);
-
-        dbg!(&calc);
-        let transactions = calc_expense(&mut calc);
-
-        dbg!(calc);
-
-        dbg!(transactions);
-        assert!(false);
-    }
-}

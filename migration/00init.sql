@@ -15,7 +15,15 @@ CREATE TABLE IF NOT EXISTS users (
 
 CREATE TABLE IF NOT EXISTS group_members (
   group_id UUID REFERENCES groups(id),
-  user_id UUID REFERENCES users(id)
+  user_id UUID REFERENCES users(id),
+  PRIMARY KEY (group_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS group_invitations (
+  id UUID PRIMARY KEY DEFAULT uuidv7(),
+  group_id UUID NOT NULL REFERENCES groups(id),
+  enabled BOOLEAN NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW()
 );
 
 CREATE TABLE IF NOT EXISTS transactions (
@@ -23,7 +31,8 @@ CREATE TABLE IF NOT EXISTS transactions (
   group_id UUID REFERENCES groups(id),
   user_id_source UUID REFERENCES users(id),
   user_id_destination UUID REFERENCES users(id),
-  amount DECIMAL(10, 2) NOT NULL
+  amount DECIMAL(10, 2) NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW()
 );
 
 -- NEW: Expenses table - tracks a single expense event in a group
