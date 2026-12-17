@@ -898,6 +898,7 @@ dependencies = [
  "duckdb",
  "futures-util",
  "maud",
+ "once_cell",
  "r2d2",
  "rand 0.8.8",
  "serde",

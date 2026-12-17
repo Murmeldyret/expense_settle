@@ -21,13 +21,14 @@ async fn main() -> std::io::Result<()> {
     let mut local_data = dirs::data_local_dir().expect("Could not find local data directory");
     local_data.push("expense_settle");
 
-    std::fs::create_dir_all(&local_data).unwrap();
+    std::fs::create_dir_all(&local_data).expect("Failed to create local data directory");
 
     let db_path = local_data.join("db.db");
 
     let pool =
         Arc::new(duckdb::DuckdbConnectionManager::file(db_path).expect("Could not open database"));
-    let mut conn = pool.connect().unwrap();
+    crate::db::init_db_pool(pool.clone());
+    let mut conn = pool.connect().expect("Failed to connect to database");
     migration(&mut conn);
 
     let auth_key_str = env::var("AUTH_SECRET").expect("AUTH_SECRET environment variable must be set");

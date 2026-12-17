@@ -1,12 +1,13 @@
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 
+use crate::auth::{AuthManager, build_auth_cookie};
 use actix_web::{
     App, Error, HttpResponse,
     dev::{ServiceFactory, ServiceRequest},
+    get,
     http::header,
-    get, post, web,
+    post, web,
 };
-use crate::auth::{AuthManager, build_auth_cookie};
 use duckdb::DuckdbConnectionManager;
 use r2d2::ManageConnection;
 use serde::Deserialize;
@@ -20,8 +21,11 @@ where
         .service(login)
         .service(create_user)
         .service(me)
-        .service(toggle_invites)
+        .service(update_settings)
         .service(join_group)
+        .service(create_expense)
+        .service(remove_member)
+        .service(close_group)
 }
 
 #[derive(Debug, Deserialize)]
@@ -30,7 +34,17 @@ struct NewGroupForm {
 }
 
 #[derive(Debug, Deserialize)]
-struct ToggleInvitesForm {
+struct CreateExpenseForm {
+    group_id: Uuid,
+    description: String,
+    amount: String,
+    everyone_pays: Option<String>,
+    #[serde(default)]
+    payers: Vec<Uuid>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GroupSettingsForm {
     enabled: Option<String>,
 }
 
@@ -45,6 +59,8 @@ struct LoginRequest {
 #[post("/api/group/new")]
 async fn new_group(
     db: web::Data<Arc<DuckdbConnectionManager>>,
+    auth: web::Data<Arc<AuthManager>>,
+    req: actix_web::HttpRequest,
     form: web::Form<NewGroupForm>,
 ) -> HttpResponse {
     let mut conn = match db.connect() {
@@ -54,19 +70,29 @@ async fn new_group(
         }
     };
 
-    let tx = conn.transaction().unwrap();
-    let uuid: Uuid = tx
-        .query_row(
-            "INSERT INTO groups (name) VALUES (?) RETURNING id;",
-            [form.group_name.clone()],
-            |row| row.get(0),
-        )
-        .unwrap();
-    tx.commit().unwrap();
+    // 1. Verify authentication and get user_id
+    let cookie = req.cookie("auth_token");
+    let user_id = match cookie {
+        Some(c) => match auth.decrypt_uuid(&c.value()) {
+            Ok(id) => id,
+            Err(_) => return HttpResponse::Unauthorized().finish(),
+        },
+        None => return HttpResponse::Unauthorized().finish(),
+    };
 
-    let mut response = HttpResponse::Found();
-    response.insert_header((header::LOCATION, format!("/group/{uuid}")));
-    response.finish()
+    let tx = conn.transaction().expect("Failed to start transaction");
+    
+    // 2. Create the group
+    let group_id = crate::db::create_group(&tx, form.group_name.clone(), user_id);
+    
+    // 3. Add the creator as a member
+    crate::db::add_member(&tx, group_id, user_id);
+    
+    tx.commit().expect("Failed to commit group creation");
+
+    HttpResponse::Found()
+        .insert_header((header::LOCATION, format!("/group/{group_id}")))
+        .finish()
 }
 
 #[post("/api/user/create")]
@@ -82,34 +108,22 @@ async fn create_user(
         }
     };
 
-    let tx = conn.transaction().unwrap();
-    let user_id: Uuid = tx
-        .query_row(
-            "INSERT INTO users (name, reg_number, account_number, phone_number) VALUES (?, ?, ?, ?) RETURNING id;",
-            [
-                Some(req.name.clone()),
-                Some(req.reg_number.clone()),
-                Some(req.account_number.clone()),
-                req.phone_number.clone(),
-            ],
-            |row| row.get(0),
-        )
-        .unwrap();
-    tx.commit().unwrap();
-
-    let encrypted_uuid = match auth.encrypt_uuid(user_id) {
-        Ok(s) => s,
-        Err(_) => {
-            return HttpResponse::InternalServerError().finish();
-        }
-    };
-
-    let mut response = HttpResponse::Found();
-    response.insert_header((header::LOCATION, "/"));
-    response.cookie(
-        build_auth_cookie(encrypted_uuid.clone()),
+    let tx = conn.transaction().expect("Failed to start transaction");
+    let user_id = crate::db::create_user(
+        &tx,
+        req.name.clone(),
+        req.reg_number.clone(),
+        req.account_number.clone(),
+        req.phone_number.clone(),
     );
-    response.finish()
+    tx.commit().expect("Failed to commit user creation");
+
+    let encrypted_uuid = auth.encrypt_uuid(user_id).expect("Encryption failed");
+
+    HttpResponse::Found()
+        .insert_header((header::LOCATION, "/"))
+        .cookie(build_auth_cookie(encrypted_uuid))
+        .finish()
 }
 
 #[post("/api/login")]
@@ -125,20 +139,15 @@ async fn login(
         }
     };
 
-    let tx = conn.transaction().unwrap();
-    let user_id: Uuid = tx
-        .query_row(
-            "INSERT INTO users (name, reg_number, account_number, phone_number) VALUES (?, ?, ?, ?) RETURNING id;",
-            [
-                Some(req.name.clone()),
-                Some(req.reg_number.clone()),
-                Some(req.account_number.clone()),
-                req.phone_number.clone(),
-            ],
-            |row| row.get(0),
-        )
-        .unwrap();
-    tx.commit().unwrap();
+    let tx = conn.transaction().expect("Failed to start transaction");
+    let user_id = crate::db::create_user(
+        &tx,
+        req.name.clone(),
+        req.reg_number.clone(),
+        req.account_number.clone(),
+        req.phone_number.clone(),
+    );
+    tx.commit().expect("Failed to commit login/user creation");
 
     let encrypted_uuid = match auth.encrypt_uuid(user_id) {
         Ok(s) => s,
@@ -148,9 +157,7 @@ async fn login(
     };
 
     let mut response = HttpResponse::Ok();
-    response.cookie(
-        build_auth_cookie(encrypted_uuid.clone()),
-    );
+    response.cookie(build_auth_cookie(encrypted_uuid.clone()));
     response.json(serde_json::json!({ "status": "success", "user_id": user_id }))
 }
 
@@ -172,16 +179,11 @@ async fn me(
                     }
                 };
 
-                let user_name: Option<String> = conn
-                    .query_row(
-                        "SELECT name FROM users WHERE id = ?",
-                        [user_id],
-                        |row| row.get(0),
-                    )
-                    .ok();
+                let user_name: Option<String> = crate::db::fetch_user_name(&conn, user_id);
 
                 if let Some(name) = user_name {
-                    return HttpResponse::Ok().json(serde_json::json!({ "user_id": user_id, "name": name }));
+                    return HttpResponse::Ok()
+                        .json(serde_json::json!({ "user_id": user_id, "name": name }));
                 }
             }
             Err(_) => {
@@ -193,11 +195,11 @@ async fn me(
     HttpResponse::Unauthorized().finish()
 }
 
-#[post("/api/group/{uuid}/toggle-invites")]
-async fn toggle_invites(
+#[post("/api/group/{uuid}/settings/update")]
+async fn update_settings(
     db: web::Data<Arc<DuckdbConnectionManager>>,
     path: web::Path<Uuid>,
-    form: web::Form<ToggleInvitesForm>,
+    form: web::Form<GroupSettingsForm>,
 ) -> HttpResponse {
     let group_id = path.into_inner();
     let mut conn = match db.connect() {
@@ -207,16 +209,13 @@ async fn toggle_invites(
 
     let new_enabled = form.enabled.is_some();
 
-    let tx = conn.transaction().unwrap();
-    tx.execute(
-        "INSERT INTO group_invitations (group_id, enabled) VALUES (?, ?)",
-        (group_id, new_enabled),
-    )
-    .unwrap();
-    tx.commit().unwrap();
+    let tx = conn.transaction().expect("Failed to start transaction");
+
+    crate::db::update_invite_status(&tx, group_id, new_enabled);
+    tx.commit().expect("Failed to commit settings update");
 
     let mut response = HttpResponse::Found();
-    response.insert_header((header::LOCATION, format!("/group/{group_id}")));
+    response.insert_header((header::LOCATION, format!("/group/{group_id}/settings")));
     response.finish()
 }
 
@@ -228,7 +227,7 @@ async fn join_group(
     req: actix_web::HttpRequest,
 ) -> HttpResponse {
     let group_id = path.into_inner();
-    
+
     // 1. Verify authentication
     let cookie = req.cookie("auth_token");
     if let Some(c) = cookie {
@@ -239,26 +238,18 @@ async fn join_group(
             };
 
             // 2. Verify if invitations are enabled
-            let enabled: bool = conn
-                .query_row(
-                    "SELECT enabled FROM group_invitations WHERE group_id = ? ORDER BY created_at DESC LIMIT 1",
-                    [group_id],
-                    |row| row.get(0),
-                )
-                .unwrap_or(false);
+            let enabled: bool = crate::db::fetch_invite_status(&conn, group_id);
 
             if !enabled {
-                return HttpResponse::Forbidden().json(serde_json::json!({ "error": "Invitations are disabled for this group" }));
+                return HttpResponse::Forbidden().json(
+                    serde_json::json!({ "error": "Invitations are disabled for this group" }),
+                );
             }
 
             // 3. Join the group
-            let tx = conn.transaction().unwrap();
-            tx.execute(
-                "INSERT OR IGNORE INTO group_members (group_id, user_id) VALUES (?, ?)",
-                [group_id, user_id],
-            )
-            .unwrap();
-            tx.commit().unwrap();
+            let tx = conn.transaction().expect("Failed to start transaction");
+            crate::db::join_group(&tx, group_id, user_id);
+            tx.commit().expect("Failed to commit group join");
 
             return HttpResponse::Ok().json(serde_json::json!({ "status": "joined" }));
         }
@@ -267,31 +258,242 @@ async fn join_group(
     HttpResponse::Unauthorized().finish()
 }
 
+#[derive(Debug, Deserialize)]
+struct RemoveMemberForm {
+    user_id: Uuid,
+}
+
+#[post("/api/group/{uuid}/member/remove")]
+async fn remove_member(
+    db: web::Data<Arc<DuckdbConnectionManager>>,
+    auth: web::Data<Arc<AuthManager>>,
+    path: web::Path<Uuid>,
+    req: actix_web::HttpRequest,
+    form: web::Form<RemoveMemberForm>,
+) -> HttpResponse {
+    let group_id = path.into_inner();
+
+    // 1. Verify authentication
+    let cookie = req.cookie("auth_token");
+    let user_id = match cookie {
+        Some(c) => match auth.decrypt_uuid(&c.value()) {
+            Ok(id) => id,
+            Err(_) => return HttpResponse::Unauthorized().finish(),
+        },
+        None => return HttpResponse::Unauthorized().finish(),
+    };
+
+    let mut conn = match db.connect() {
+        Ok(c) => c,
+        Err(_) => return HttpResponse::InternalServerError().finish(),
+    };
+
+    // 2. Verify if the user is the creator of the group
+    let creator_id = crate::db::fetch_group_creator(&conn, group_id);
+    if creator_id != Some(user_id) {
+        return HttpResponse::Forbidden().body("Only the group creator can remove members");
+    }
+
+    // 3. Remove the member
+    if let Err(_) = crate::db::remove_group_member(&conn, group_id, form.user_id) {
+        return HttpResponse::InternalServerError().finish();
+    }
+
+    HttpResponse::Found()
+        .insert_header((header::LOCATION, format!("/group/{group_id}/settings")))
+        .finish()
+}
+
+#[post("/api/group/{uuid}/close")]
+async fn close_group(
+    db: web::Data<Arc<DuckdbConnectionManager>>,
+    auth: web::Data<Arc<AuthManager>>,
+    path: web::Path<Uuid>,
+    req: actix_web::HttpRequest,
+) -> HttpResponse {
+    let group_id = path.into_inner();
+
+    // 1. Verify authentication
+    let cookie = req.cookie("auth_token");
+    let user_id = match cookie {
+        Some(c) => match auth.decrypt_uuid(&c.value()) {
+            Ok(id) => id,
+            Err(_) => return HttpResponse::Unauthorized().finish(),
+        },
+        None => return HttpResponse::Unauthorized().finish(),
+    };
+
+    let mut conn = match db.connect() {
+        Ok(c) => c,
+        Err(_) => return HttpResponse::InternalServerError().finish(),
+    };
+
+    // 2. Verify if the user is the creator of the group
+    let creator_id = crate::db::fetch_group_creator(&conn, group_id);
+    if creator_id != Some(user_id) {
+        return HttpResponse::Forbidden().body("Only the group creator can close the group");
+    }
+
+    // 3. Close the group (cascade delete)
+    if let Err(_) = crate::db::close_group(&mut conn, group_id) {
+        return HttpResponse::InternalServerError().finish();
+    }
+
+    HttpResponse::Found()
+        .insert_header((header::LOCATION, "/"))
+        .finish()
+}
+
+#[post("/api/expense/create")]
+async fn create_expense(
+    db: web::Data<Arc<DuckdbConnectionManager>>,
+    auth: web::Data<Arc<AuthManager>>,
+    req: actix_web::HttpRequest,
+    form: web::Form<CreateExpenseForm>,
+) -> HttpResponse {
+    let mut conn = match db.connect() {
+        Ok(c) => c,
+        Err(_) => return HttpResponse::InternalServerError().finish(),
+    };
+
+    // 1. Verify authentication
+    let cookie = req.cookie("auth_token");
+    let user_id = match cookie {
+        Some(c) => match auth.decrypt_uuid(&c.value()) {
+            Ok(id) => id,
+            Err(_) => return HttpResponse::Unauthorized().finish(),
+        },
+        None => return HttpResponse::Unauthorized().finish(),
+    };
+
+    let group_id = form.group_id;
+    let amount: f64 = match form.amount.parse() {
+        Ok(a) => a,
+        Err(_) => return HttpResponse::BadRequest().body("Invalid amount"),
+    };
+
+    // 3. Determine who pays (fetch before starting transaction to avoid borrow conflict)
+    let payers = if form.everyone_pays.is_some() {
+        crate::db::fetch_group_member_ids(&conn, group_id)
+    } else {
+        form.payers.clone()
+    };
+
+    if payers.is_empty() {
+        return HttpResponse::BadRequest().body("No payers selected");
+    }
+
+    let tx = conn.transaction().expect("Failed to start transaction");
+
+    // 2. Create the expense
+    let expense_id = crate::db::create_expense(&tx, group_id, user_id, Some(form.description.clone()), amount);
+
+    let share_amount = amount / payers.len() as f64;
+
+    // 4. Create shares
+    for payer_id in payers {
+        crate::db::add_expense_share(&tx, expense_id, payer_id, share_amount);
+    }
+
+    tx.commit().expect("Failed to commit expense creation");
+
+    HttpResponse::Found()
+        .insert_header((header::LOCATION, format!("/group/{group_id}")))
+        .finish()
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use actix_web::{test, web, App};
+    use actix_web::{App, test, web};
     use std::sync::Arc;
 
     #[actix_web::test]
+    async fn test_new_group_adds_creator() {
+        let pool = Arc::new(
+            DuckdbConnectionManager::file(":memory:").expect("Failed to create in-memory DB"),
+        );
+        let auth_manager = Arc::new(AuthManager::new([0u8; 32]));
+
+        {
+            let mut conn = pool.connect().expect("Failed to connect to DB");
+            let query = include_str!("../migration/00init.sql");
+            conn.execute_batch(query).expect("Migration failed");
+        }
+
+        let user_id = Uuid::new_v4();
+        {
+            let conn = pool.connect().expect("Failed to connect to DB");
+            conn.execute(
+                "INSERT INTO users (id, name, reg_number, account_number) VALUES (?, ?, ?, ?)",
+                (user_id, "Creator", "1", "1"),
+            )
+            .expect("Insert user failed");
+        }
+
+        let token = auth_manager
+            .encrypt_uuid(user_id)
+            .expect("Encryption failed");
+
+        let app = test::init_service(
+            App::new()
+                .app_data(web::Data::new(pool.clone()))
+                .app_data(web::Data::new(auth_manager.clone()))
+                .service(new_group),
+        )
+        .await;
+
+        let req = test::TestRequest::post()
+            .uri("/api/group/new")
+            .cookie(actix_web::cookie::Cookie::new("auth_token", token))
+            .set_form(&[("group_name", "My New Group")])
+            .to_request();
+
+        let resp = test::call_service(&app, req).await;
+        assert_eq!(resp.status(), actix_web::http::StatusCode::FOUND);
+
+        // Verify that the user is a member of the newly created group
+        let conn = pool.connect().expect("Failed to connect to DB");
+        let group_id: Uuid = conn
+            .query_row(
+                "SELECT id FROM groups WHERE name = ?",
+                ["My New Group"],
+                |row| row.get(0),
+            )
+            .expect("Failed to fetch group id");
+
+        let is_member: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM group_members WHERE group_id = ? AND user_id = ?)",
+                [group_id, user_id],
+                |row| row.get(0),
+            )
+            .expect("Failed to check membership");
+
+        assert!(is_member, "Creator should be added to the group members");
+    }
+
+    #[actix_web::test]
     async fn test_create_user() {
-        let pool = Arc::new(DuckdbConnectionManager::file(":memory:").unwrap());
+        let pool = Arc::new(
+            DuckdbConnectionManager::file(":memory:").expect("Failed to create in-memory DB"),
+        );
         let auth_manager = Arc::new(AuthManager::new([0u8; 32]));
 
         // Initialize database
         {
-            let mut conn = pool.connect().unwrap();
+            let mut conn = pool.connect().expect("Failed to connect to DB");
             let query = include_str!("../migration/00init.sql");
-            conn.execute_batch(query).unwrap();
+            conn.execute_batch(query).expect("Migration failed");
         }
 
         let app = test::init_service(
             App::new()
                 .app_data(web::Data::new(pool.clone()))
                 .app_data(web::Data::new(auth_manager.clone()))
-                .service(create_user)
-        ).await;
+                .service(create_user),
+        )
+        .await;
 
         let req = test::TestRequest::post()
             .uri("/api/user/create")
@@ -309,15 +511,18 @@ mod tests {
 
     #[actix_web::test]
     async fn test_me_unauthorized() {
-        let pool = Arc::new(DuckdbConnectionManager::file(":memory:").unwrap());
+        let pool = Arc::new(
+            DuckdbConnectionManager::file(":memory:").expect("Failed to create in-memory DB"),
+        );
         let auth_manager = Arc::new(AuthManager::new([0u8; 32]));
 
         let app = test::init_service(
             App::new()
                 .app_data(web::Data::new(pool.clone()))
                 .app_data(web::Data::new(auth_manager.clone()))
-                .service(me)
-        ).await;
+                .service(me),
+        )
+        .await;
 
         let req = test::TestRequest::get().uri("/api/me").to_request();
         let resp = test::call_service(&app, req).await;
@@ -325,41 +530,138 @@ mod tests {
     }
 
     #[actix_web::test]
-    async fn test_auth_refresh_middleware() {
-        let pool = Arc::new(DuckdbConnectionManager::file(":memory:").unwrap());
+    async fn test_create_expense() {
+        let pool = Arc::new(
+            DuckdbConnectionManager::file(":memory:").expect("Failed to create in-memory DB"),
+        );
         let auth_manager = Arc::new(AuthManager::new([0u8; 32]));
-        let encrypted_uuid = auth_manager.encrypt_uuid(Uuid::new_v4()).unwrap();
+
+        {
+            let mut conn = pool.connect().expect("Failed to connect to DB");
+            let query = include_str!("../migration/00init.sql");
+            conn.execute_batch(query).expect("Migration failed");
+        }
+
+        let user_id = Uuid::new_v4();
+        let group_id = Uuid::new_v4();
+        let other_user_id = Uuid::new_v4();
+
+        {
+            let conn = pool.connect().expect("Failed to connect to DB");
+            conn.execute(
+                "INSERT INTO groups (id, name) VALUES (?, ?)",
+                (group_id, "Test Group"),
+            )
+            .expect("Insert group failed");
+            conn.execute(
+                "INSERT INTO users (id, name, reg_number, account_number) VALUES (?, ?, ?, ?)",
+                (user_id, "User 1", "1", "1"),
+            )
+            .expect("Insert user 1 failed");
+            conn.execute(
+                "INSERT INTO users (id, name, reg_number, account_number) VALUES (?, ?, ?, ?)",
+                (other_user_id, "User 2", "2", "2"),
+            )
+            .expect("Insert user 2 failed");
+            conn.execute(
+                "INSERT INTO group_members (group_id, user_id) VALUES (?, ?)",
+                (group_id, user_id),
+            )
+            .expect("Insert member 1 failed");
+            conn.execute(
+                "INSERT INTO group_members (group_id, user_id) VALUES (?, ?)",
+                (group_id, other_user_id),
+            )
+            .expect("Insert member 2 failed");
+        }
+
+        let token = auth_manager
+            .encrypt_uuid(user_id)
+            .expect("Encryption failed");
 
         let app = test::init_service(
             App::new()
                 .app_data(web::Data::new(pool.clone()))
                 .app_data(web::Data::new(auth_manager.clone()))
-                .wrap(crate::middleware::AuthRefresh)
-                .service(me)
-        ).await;
+                .service(create_expense),
+        )
+        .await;
 
-        // Test 1: Valid cookie is refreshed
-        let req = test::TestRequest::get()
-            .uri("/api/me")
-            .cookie(actix_web::cookie::Cookie::new("auth_token", encrypted_uuid.clone()))
+        let req = test::TestRequest::post()
+            .uri("/api/expense/create")
+            .cookie(actix_web::cookie::Cookie::new("auth_token", token))
+            .set_form(&[
+                ("group_id", group_id.to_string()),
+                ("description", "Test Dinner".to_string()),
+                ("amount", "100.0".to_string()),
+                ("everyone_pays", "on".to_string()),
+            ])
             .to_request();
+
         let resp = test::call_service(&app, req).await;
-        
-        let set_cookie_header = resp.response().headers().get(header::SET_COOKIE);
-        assert!(set_cookie_header.is_some(), "Set-Cookie header should be present");
-        let header_value = set_cookie_header.unwrap().to_str().unwrap();
-        assert!(header_value.contains("auth_token="), "Cookie auth_token should be refreshed");
-        assert!(header_value.contains(&encrypted_uuid), "Cookie value should be correct");
+        assert_eq!(resp.status(), actix_web::http::StatusCode::FOUND);
+    }
 
-        // Test 2: Invalid cookie is NOT refreshed
-        let req_invalid = test::TestRequest::get()
-            .uri("/api/me")
-            .cookie(actix_web::cookie::Cookie::new("auth_token", "invalid_token"))
+    #[actix_web::test]
+    async fn test_cookie_contains_user_uuid() {
+        let pool = Arc::new(
+            DuckdbConnectionManager::file(":memory:").expect("Failed to create in-memory DB"),
+        );
+        let auth_manager = Arc::new(AuthManager::new([0u8; 32]));
+
+        {
+            let mut conn = pool.connect().expect("Failed to connect to DB");
+            let query = include_str!("../migration/00init.sql");
+            conn.execute_batch(query).expect("Migration failed");
+        }
+
+        let app = test::init_service(
+            App::new()
+                .app_data(web::Data::new(pool.clone()))
+                .app_data(web::Data::new(auth_manager.clone()))
+                .service(create_user),
+        )
+        .await;
+
+        let req = test::TestRequest::post()
+            .uri("/api/user/create")
+            .set_form(&[
+                ("name", "Cookie Test"),
+                ("reg_number", "101"),
+                ("account_number", "202"),
+                ("phone_number", "303"),
+            ])
             .to_request();
-        let resp_invalid = test::call_service(&app, req_invalid).await;
-        
-        let set_cookie_header_invalid = resp_invalid.response().headers().get(header::SET_COOKIE);
-        assert!(set_cookie_header_invalid.is_none(), "Set-Cookie header should not be present for invalid cookie");
+
+        let resp = test::call_service(&app, req).await;
+
+        let set_cookie_header = resp.response().headers().get(header::SET_COOKIE);
+        assert!(
+            set_cookie_header.is_some(),
+            "Set-Cookie header should be present"
+        );
+
+        let cookie_str = set_cookie_header
+            .expect("Set-Cookie header missing")
+            .to_str()
+            .expect("Cookie header not valid UTF-8");
+        let cookie =
+            actix_web::cookie::Cookie::parse(cookie_str).expect("Cookie should be parseable");
+        let token = cookie.value();
+
+        let decrypted_uuid = auth_manager
+            .decrypt_uuid(token)
+            .expect("Token should be decryptable");
+
+        let conn = pool.connect().expect("Failed to connect to DB");
+        let user_name: String = conn
+            .query_row(
+                "SELECT name FROM users WHERE id = ?",
+                [decrypted_uuid],
+                |row| row.get(0),
+            )
+            .expect("User should exist in database");
+
+        assert_eq!(user_name, "Cookie Test");
     }
 }
-

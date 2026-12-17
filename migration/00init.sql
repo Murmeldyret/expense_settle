@@ -1,9 +1,3 @@
-CREATE TABLE IF NOT EXISTS groups (
-  id UUID PRIMARY KEY DEFAULT uuidv7(),
-  name TEXT NOT NULL,
-  last_used TIMESTAMP NOT NULL DEFAULT NOW()
-);
-
 CREATE TABLE IF NOT EXISTS users (
   id UUID PRIMARY KEY DEFAULT uuidv7(),
   name TEXT NOT NULL,
@@ -11,6 +5,13 @@ CREATE TABLE IF NOT EXISTS users (
   reg_number TEXT NOT NULL,
   account_number TEXT NOT NULL,
   last_seen TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS groups (
+  id UUID PRIMARY KEY DEFAULT uuidv7(),
+  name TEXT NOT NULL,
+  creator_id UUID REFERENCES users(id),
+  last_used TIMESTAMP NOT NULL DEFAULT NOW()
 );
 
 CREATE TABLE IF NOT EXISTS group_members (

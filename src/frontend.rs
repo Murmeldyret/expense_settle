@@ -19,6 +19,8 @@ where
     app.service(index)
         .service(style)
         .service(group)
+        .service(settings)
+        .service(expense_new)
         .service(user_add)
 }
 
@@ -41,8 +43,10 @@ async fn index(_db: web::Data<Arc<DuckdbConnectionManager>>, req: HttpRequest) -
 
 #[get("/style.css")]
 async fn style() -> impl Responder {
-    let path: PathBuf = "public/style.css".parse().unwrap();
-    let content = fs::read_to_string(path).unwrap();
+    let path: PathBuf = "public/style.css"
+        .parse()
+        .expect("Failed to parse style.css path");
+    let content = fs::read_to_string(path).expect("Failed to read style.css");
     HttpResponse::Ok().body(content)
 }
 
@@ -70,7 +74,12 @@ async fn group(
         }
     };
 
-    let uuid: Uuid = req.match_info().get("uuid").unwrap().parse().unwrap();
+    let uuid: Uuid = req
+        .match_info()
+        .get("uuid")
+        .expect("Missing uuid parameter")
+        .parse()
+        .expect("Invalid uuid format");
 
     let pool = _db.clone();
     let conn = match pool.connect() {
@@ -87,7 +96,6 @@ async fn group(
 
     let group_name = crate::db::fetch_group_name(&conn, uuid);
     let invite_enabled = crate::db::fetch_invite_status(&conn, uuid);
-    let members = crate::db::fetch_group_members(&conn, uuid);
     let expenses = crate::db::fetch_group_expenses(&conn, uuid);
     let shares = crate::db::fetch_group_shares(&conn, uuid);
 
@@ -112,20 +120,90 @@ async fn group(
         .collect();
 
     let header = templates::header(&format!("Group: {}", group_name));
-    let member_list = templates::member_list(&members, invite_enabled);
     let expense_list = templates::expense_list(uuid, &expenses_with_shares);
-    let invite_toggle = templates::invite_toggle(uuid, invite_enabled);
-    let join_link = if invite_enabled {
-        let domain = req
-            .headers()
-            .get("Host")
-            .and_then(|h| h.to_str().ok())
-            .unwrap_or("localhost");
-        let full_url = format!("http://{}/api/group/{}/join", domain, uuid);
-        templates::join_link(full_url)
-    } else {
-        html! {}
+
+    let domain = req
+        .headers()
+        .get("Host")
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("localhost");
+    let join_link = templates::join_link(format!("http://{}/api/group/{}/join", domain, uuid));
+    let settings_link = templates::settings_link(uuid);
+
+    let full_markup = html! {
+        ( header )
+        body {
+            div.container {
+                (expense_list)
+            }
+            footer {
+                div.container {
+                    @if invite_enabled {
+                        (join_link)
+                        hr;
+                    }
+                    (settings_link)
+                }
+            }
+        }
     };
+
+    HttpResponse::Ok().body(full_markup)
+}
+
+#[get("/group/{uuid}/settings")]
+async fn settings(
+    _db: web::Data<Arc<DuckdbConnectionManager>>,
+    auth_manager: web::Data<Arc<crate::auth::AuthManager>>,
+    req: HttpRequest,
+) -> impl Responder {
+    let auth_token = match req.cookie("auth_token") {
+        Some(cookie) => cookie.value().to_string(),
+        None => {
+            return HttpResponse::Found()
+                .insert_header((header::LOCATION, "/user/add"))
+                .finish();
+        }
+    };
+
+    let user_id = match auth_manager.decrypt_uuid(&auth_token) {
+        Ok(id) => id,
+        Err(_) => {
+            return HttpResponse::Found()
+                .insert_header((header::LOCATION, "/user/add"))
+                .finish();
+        }
+    };
+
+    let uuid: Uuid = req
+        .match_info()
+        .get("uuid")
+        .expect("Missing uuid parameter")
+        .parse()
+        .expect("Invalid uuid format");
+
+    let pool = _db.clone();
+    let conn = match pool.connect() {
+        Ok(c) => c,
+        Err(_) => {
+            return HttpResponse::InternalServerError()
+                .body("Failed to connect to database for settings page");
+        }
+    };
+
+    if !crate::db::is_group_member(&conn, uuid, user_id) {
+        return HttpResponse::Forbidden().body("You are not a member of this group");
+    }
+
+    let group_name = crate::db::fetch_group_name(&conn, uuid);
+    let invite_enabled = crate::db::fetch_invite_status(&conn, uuid);
+    let members = crate::db::fetch_group_member_identities(&conn, uuid);
+    let creator_id = crate::db::fetch_group_creator(&conn, uuid);
+
+    let header = templates::header(&format!("Settings: {}", group_name));
+    let member_list = templates::member_list(&members, user_id, creator_id, uuid);
+    let invite_toggle = templates::invite_toggle(invite_enabled);
+    let back_link = templates::back_link(uuid);
 
     let full_markup = html! {
         ( header )
@@ -133,18 +211,75 @@ async fn group(
             div.container {
                 (member_list)
                 hr;
-                (expense_list)
+                form action=(format!("/api/group/{}/settings/update", uuid)) method="post" {
+                    (invite_toggle)
+                    div.form-actions {
+                        button type="submit" class="btn" { "Save Settings" }
+                    }
+                }
+                @if creator_id == Some(user_id) {
+                    div.close-group-section {
+                        form action=(format!("/api/group/{}/close", uuid)) method="post" onsubmit="return confirm('Are you sure you want to close this group? This will permanently delete all data associated with this group.');" {
+                            button type="submit" class="btn-danger" { "Close Group" }
+                        }
+                    }
+                }
             }
             footer {
                 div.container {
-                    (join_link)
-                    (invite_toggle)
+                    (back_link)
                 }
             }
         }
     };
 
     HttpResponse::Ok().body(full_markup)
+}
+
+#[get("/group/{uuid}/expense/new")]
+async fn expense_new(
+    _db: web::Data<Arc<DuckdbConnectionManager>>,
+    auth_manager: web::Data<Arc<crate::auth::AuthManager>>,
+    req: HttpRequest,
+) -> impl Responder {
+    let auth_token = match req.cookie("auth_token") {
+        Some(cookie) => cookie.value().to_string(),
+        None => {
+            return HttpResponse::Found()
+                .insert_header((header::LOCATION, "/user/add"))
+                .finish();
+        }
+    };
+    let user_id = match auth_manager.decrypt_uuid(&auth_token) {
+        Ok(id) => id,
+        Err(_) => {
+            return HttpResponse::Found()
+                .insert_header((header::LOCATION, "/user/add"))
+                .finish();
+        }
+    };
+
+    let uuid: Uuid = req
+        .match_info()
+        .get("uuid")
+        .expect("Missing uuid parameter")
+        .parse()
+        .expect("Invalid uuid format");
+    let pool = _db.clone();
+    let conn = match pool.connect() {
+        Ok(c) => c,
+        Err(_) => return HttpResponse::InternalServerError().body("DB error"),
+    };
+
+    if !crate::db::is_group_member(&conn, uuid, user_id) {
+        return HttpResponse::Forbidden().body("Not a member");
+    }
+
+    let members = crate::db::fetch_group_member_identities(&conn, uuid);
+    let header = templates::header("Add New Expense");
+    let form = templates::expense_new_form(uuid, members);
+
+    HttpResponse::Ok().body(html! { (header) body { (form) } })
 }
 
 #[get("/user/add")]
@@ -209,6 +344,53 @@ mod templates {
         }
     }
 
+    pub fn expense_new_form(group_uuid: Uuid, members: Vec<(Uuid, String)>) -> Markup {
+        html! {
+            div.container {
+                h1 { "Add New Expense" }
+                form action="/api/expense/create" method="post" {
+                    input type="hidden" name="group_id" value=(group_uuid.to_string());
+
+                    label for="description" { "Description" }
+                    input id="description" name="description" required type="text";
+
+                    label for="amount" { "Amount" }
+                    input id="amount" name="amount" required type="text";
+
+                    div.switch-container {
+                        label class="switch" {
+                            input id="everyone_pays" type="checkbox" name="everyone_pays" onchange="toggleMembers(this)";
+                            span.slider { }
+                            " Everyone pays"
+                        }
+                    }
+
+                    div.members_list {
+                        h2 { "Who should pay?" }
+                        ul {
+                            @for (id, name) in members {
+                                li {
+                                    input type="checkbox" name="payer" value=(id.to_string()) id=(id.to_string());
+                                    label for=(id.to_string()) { (name) }
+                                }
+                            }
+                        }
+                    }
+
+                    button type="submit" { "Create Expense" }
+                }
+                script {
+                    "function toggleMembers(checkbox) {
+                        const list = document.querySelector('.members_list');
+                        list.style.display = checkbox.checked ? 'none' : 'block';
+                        const checkboxes = list.querySelectorAll('input[type=\"checkbox\"]');
+                        checkboxes.forEach(cb => cb.disabled = checkbox.checked);
+                    }"
+                }
+            }
+        }
+    }
+
     pub fn expense_list(group_uuid: Uuid, expenses: &[ExpenseWithShares]) -> Markup {
         let list = if expenses.is_empty() {
             html! {
@@ -220,9 +402,13 @@ mod templates {
                 ul.expense-list {
                     @for e in expenses {
                         li.expense-item {
-                            span.user { "User: " (e.source_name) }
-                            span.description { "Description: " (e.description) }
-                            span.amount { "Amount: " (format!("{:.2}", e.amount)) " €" }
+                            div.expense-top {
+                                span.description { (e.description) }
+                                span.amount { (format!("{:.2}", e.amount)) " kr." }
+                            }
+                            div.expense-bottom {
+                                span.user { "Paid by: " (e.source_name) }
+                            }
                         }
                     }
                 }
@@ -246,22 +432,23 @@ mod templates {
     }
 
     pub fn member_list(
-        members: &[(Uuid, String, Option<String>, String, String)],
-        invite_enabled: bool,
+        members: &[(Uuid, String)],
+        current_user_id: Uuid,
+        creator_id: Option<Uuid>,
+        group_uuid: Uuid,
     ) -> Markup {
         html! {
             div.members-section {
                 h2 { "Group Members" }
                 ul {
-                    @for m in members {
+                    @for (id, name) in members {
                         li {
-                            strong { (m.1) }
-                            @if !invite_enabled {
-                                span { " - Phone: " (m.2.as_deref().unwrap_or("N/A")) }
-                                span { " - Reg: " (m.3) }
-                                span { " - Acc: " (m.4) }
-                            } @else {
-                                span { " (Personal info hidden)" }
+                            strong { (name) }
+                            @if creator_id == Some(current_user_id) && *id != current_user_id {
+                                form action=(format!("/api/group/{}/member/remove", group_uuid)) method="post" style="display: inline; margin-left: 10px;" {
+                                    input type="hidden" name="user_id" value=(id.to_string());
+                                    button type="submit" class="btn-small" { "Remove" }
+                                }
                             }
                         }
                     }
@@ -270,21 +457,16 @@ mod templates {
         }
     }
 
-    pub fn invite_toggle(group_uuid: Uuid, enabled: bool) -> Markup {
-        let action = format!("/api/group/{}/toggle-invites", group_uuid);
+    pub fn invite_toggle(enabled: bool) -> Markup {
         html! {
-            div.invite-toggle {
-                form action=(action) method="post" {
-                    label class="switch" {
-                        @if enabled {
-                            input type="checkbox" name="enabled" checked onchange="this.form.submit()";
-                        } @else {
-                            input type="checkbox" name="enabled" onchange="this.form.submit()";
-                        }
-                        span.slider { }
-                        " Enable Group Invitations"
-                    }
+            label class="switch" {
+                @if enabled {
+                    input type="checkbox" name="enabled" checked;
+                } @else {
+                    input type="checkbox" name="enabled";
                 }
+                span.slider { }
+                " Enable Group Invitations"
             }
         }
     }
@@ -297,6 +479,20 @@ mod templates {
             }
         }
     }
+
+    pub fn settings_link(group_uuid: Uuid) -> Markup {
+        let href = format!("/group/{}/settings", group_uuid);
+        html! {
+            a href=(href) class="btn" { "Group Settings" }
+        }
+    }
+
+    pub fn back_link(group_uuid: Uuid) -> Markup {
+        let href = format!("/group/{}", group_uuid);
+        html! {
+            a href=(href) class="btn" { "Back to Group" }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -307,7 +503,9 @@ mod tests {
 
     #[actix_web::test]
     async fn test_index_redirects_when_no_cookie() {
-        let pool = Arc::new(DuckdbConnectionManager::file(":memory:").unwrap());
+        let pool = Arc::new(
+            DuckdbConnectionManager::file(":memory:").expect("Failed to create in-memory DB"),
+        );
         let app = test::init_service(
             App::new()
                 .app_data(web::Data::new(pool.clone()))
@@ -318,6 +516,76 @@ mod tests {
         let req = test::TestRequest::get().uri("/").to_request();
         let resp = test::call_service(&app, req).await;
         assert_eq!(resp.status(), actix_web::http::StatusCode::FOUND);
+    }
+
+    #[actix_web::test]
+    async fn test_expense_new_unauthorized() {
+        let pool = Arc::new(
+            DuckdbConnectionManager::file(":memory:").expect("Failed to create in-memory DB"),
+        );
+        let auth_manager = Arc::new(crate::auth::AuthManager::new([0u8; 32]));
+
+        let app = test::init_service(
+            App::new()
+                .app_data(web::Data::new(pool.clone()))
+                .app_data(web::Data::new(auth_manager.clone()))
+                .service(expense_new),
+        )
+        .await;
+
+        let group_id = Uuid::new_v4();
+        let req = test::TestRequest::get()
+            .uri(&format!("/group/{}/expense/new", group_id))
+            .to_request();
+
+        let resp = test::call_service(&app, req).await;
+        assert_eq!(resp.status(), actix_web::http::StatusCode::FOUND);
+    }
+
+    #[actix_web::test]
+    async fn test_expense_new_not_member() {
+        let pool = Arc::new(
+            DuckdbConnectionManager::file(":memory:").expect("Failed to create in-memory DB"),
+        );
+        let auth_manager = Arc::new(crate::auth::AuthManager::new([0u8; 32]));
+
+        {
+            let mut conn = pool.connect().expect("Failed to connect to DB");
+            let query = include_str!("../migration/00init.sql");
+            conn.execute_batch(query).expect("Migration failed");
+        }
+
+        let user_id = Uuid::new_v4();
+        let group_id = Uuid::new_v4();
+
+        {
+            let conn = pool.connect().expect("Failed to connect to DB");
+            conn.execute(
+                "INSERT INTO users (id, name, reg_number, account_number) VALUES (?, ?, ?, ?)",
+                (user_id, "Test User", "123", "456"),
+            )
+            .expect("Insert user failed");
+        }
+
+        let token = auth_manager
+            .encrypt_uuid(user_id)
+            .expect("Encryption failed");
+
+        let app = test::init_service(
+            App::new()
+                .app_data(web::Data::new(pool.clone()))
+                .app_data(web::Data::new(auth_manager.clone()))
+                .service(expense_new),
+        )
+        .await;
+
+        let req = test::TestRequest::get()
+            .uri(&format!("/group/{}/expense/new", group_id))
+            .cookie(actix_web::cookie::Cookie::new("auth_token", token))
+            .to_request();
+
+        let resp = test::call_service(&app, req).await;
+        assert_eq!(resp.status(), actix_web::http::StatusCode::FORBIDDEN);
     }
 
     #[actix_web::test]
