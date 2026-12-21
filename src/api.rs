@@ -10,7 +10,7 @@ use actix_web::{
 };
 use duckdb::DuckdbConnectionManager;
 use r2d2::ManageConnection;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use uuid::Uuid;
 
 pub fn setup_endpoints<T>(app: App<T>) -> App<T>
@@ -33,13 +33,30 @@ struct NewGroupForm {
     group_name: String,
 }
 
+fn deserialize_one_or_many<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany<T> {
+        One(T),
+        Many(Vec<T>),
+    }
+
+    match OneOrMany::<T>::deserialize(deserializer)? {
+        OneOrMany::One(v) => Ok(vec![v]),
+        OneOrMany::Many(v) => Ok(v),
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct CreateExpenseForm {
-    group_id: Uuid,
     description: String,
     amount: String,
     everyone_pays: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_one_or_many")]
     payers: Vec<Uuid>,
 }
 
@@ -344,13 +361,15 @@ async fn close_group(
         .finish()
 }
 
-#[post("/api/expense/create")]
+#[post("/api/expense/{uuid}/create")]
 async fn create_expense(
     db: web::Data<Arc<DuckdbConnectionManager>>,
     auth: web::Data<Arc<AuthManager>>,
+    path: web::Path<Uuid>,
     req: actix_web::HttpRequest,
     form: web::Form<CreateExpenseForm>,
 ) -> HttpResponse {
+    let group_id = path.into_inner();
     let mut conn = match db.connect() {
         Ok(c) => c,
         Err(_) => return HttpResponse::InternalServerError().finish(),
@@ -366,7 +385,6 @@ async fn create_expense(
         None => return HttpResponse::Unauthorized().finish(),
     };
 
-    let group_id = form.group_id;
     let amount: f64 = match form.amount.parse() {
         Ok(a) => a,
         Err(_) => return HttpResponse::BadRequest().body("Invalid amount"),
@@ -529,8 +547,7 @@ mod tests {
         assert_eq!(resp.status(), actix_web::http::StatusCode::UNAUTHORIZED);
     }
 
-    #[actix_web::test]
-    async fn test_create_expense() {
+    async fn setup_expense_test() -> (Arc<DuckdbConnectionManager>, Arc<AuthManager>, Uuid, Uuid, Uuid, String) {
         let pool = Arc::new(
             DuckdbConnectionManager::file(":memory:").expect("Failed to create in-memory DB"),
         );
@@ -579,6 +596,13 @@ mod tests {
             .encrypt_uuid(user_id)
             .expect("Encryption failed");
 
+        (pool, auth_manager, user_id, group_id, other_user_id, token)
+    }
+
+    #[actix_web::test]
+    async fn test_create_expense_everyone_pays() {
+        let (pool, auth_manager, _user_id, group_id, _other_user_id, token) = setup_expense_test().await;
+
         let app = test::init_service(
             App::new()
                 .app_data(web::Data::new(pool.clone()))
@@ -588,11 +612,10 @@ mod tests {
         .await;
 
         let req = test::TestRequest::post()
-            .uri("/api/expense/create")
+            .uri(&format!("/api/expense/{}/create", group_id))
             .cookie(actix_web::cookie::Cookie::new("auth_token", token))
             .set_form(&[
-                ("group_id", group_id.to_string()),
-                ("description", "Test Dinner".to_string()),
+                ("description", "Everyone Pays Dinner".to_string()),
                 ("amount", "100.0".to_string()),
                 ("everyone_pays", "on".to_string()),
             ])
@@ -601,6 +624,85 @@ mod tests {
         let resp = test::call_service(&app, req).await;
         assert_eq!(resp.status(), actix_web::http::StatusCode::FOUND);
     }
+
+    #[actix_web::test]
+    async fn test_create_expense_single_payer() {
+        let (pool, auth_manager, _user_id, group_id, other_user_id, token) = setup_expense_test().await;
+
+        let app = test::init_service(
+            App::new()
+                .app_data(web::Data::new(pool.clone()))
+                .app_data(web::Data::new(auth_manager.clone()))
+                .service(create_expense),
+        )
+        .await;
+
+        let req = test::TestRequest::post()
+            .uri(&format!("/api/expense/{}/create", group_id))
+            .cookie(actix_web::cookie::Cookie::new("auth_token", token))
+            .set_form(&[
+                ("description", "Single Payer Dinner".to_string()),
+                ("amount", "100.0".to_string()),
+                ("payers", other_user_id.to_string()),
+            ])
+            .to_request();
+
+        let resp = test::call_service(&app, req).await;
+        assert_eq!(resp.status(), actix_web::http::StatusCode::FOUND);
+    }
+
+    #[actix_web::test]
+    async fn test_create_expense_multiple_payers() {
+        let (pool, auth_manager, user_id, group_id, other_user_id, token) = setup_expense_test().await;
+
+        let app = test::init_service(
+            App::new()
+                .app_data(web::Data::new(pool.clone()))
+                .app_data(web::Data::new(auth_manager.clone()))
+                .service(create_expense),
+        )
+        .await;
+
+        let req = test::TestRequest::post()
+            .uri(&format!("/api/expense/{}/create", group_id))
+            .cookie(actix_web::cookie::Cookie::new("auth_token", token))
+            .set_form(&[
+                ("description", "Multi Payer Dinner".to_string()),
+                ("amount", "100.0".to_string()),
+                ("payers", user_id.to_string()),
+                ("payers", other_user_id.to_string()),
+            ])
+            .to_request();
+
+        let resp = test::call_service(&app, req).await;
+        assert_eq!(resp.status(), actix_web::http::StatusCode::FOUND);
+    }
+
+    #[actix_web::test]
+    async fn test_create_expense_no_payers() {
+        let (pool, auth_manager, _user_id, group_id, _other_user_id, token) = setup_expense_test().await;
+
+        let app = test::init_service(
+            App::new()
+                .app_data(web::Data::new(pool.clone()))
+                .app_data(web::Data::new(auth_manager.clone()))
+                .service(create_expense),
+        )
+        .await;
+
+        let req = test::TestRequest::post()
+            .uri(&format!("/api/expense/{}/create", group_id))
+            .cookie(actix_web::cookie::Cookie::new("auth_token", token))
+            .set_form(&[
+                ("description", "No Payer Dinner".to_string()),
+                ("amount", "100.0".to_string()),
+            ])
+            .to_request();
+
+        let resp = test::call_service(&app, req).await;
+        assert_eq!(resp.status(), actix_web::http::StatusCode::BAD_REQUEST);
+    }
+
 
     #[actix_web::test]
     async fn test_cookie_contains_user_uuid() {

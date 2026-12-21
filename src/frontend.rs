@@ -348,9 +348,7 @@ mod templates {
         html! {
             div.container {
                 h1 { "Add New Expense" }
-                form action="/api/expense/create" method="post" {
-                    input type="hidden" name="group_id" value=(group_uuid.to_string());
-
+                form action=(format!("/api/expense/{}/create", group_uuid)) method="post" {
                     label for="description" { "Description" }
                     input id="description" name="description" required type="text";
 
@@ -367,14 +365,12 @@ mod templates {
 
                     div.members_list {
                         h2 { "Who should pay?" }
-                        ul {
+                        select id="payers_select" name="payers" multiple {
                             @for (id, name) in members {
-                                li {
-                                    input type="checkbox" name="payer" value=(id.to_string()) id=(id.to_string());
-                                    label for=(id.to_string()) { (name) }
-                                }
+                                option value=(id.to_string()) { (name) }
                             }
                         }
+                        p.hint { "Hold Ctrl/Cmd to select multiple" }
                     }
 
                     button type="submit" { "Create Expense" }
@@ -383,8 +379,10 @@ mod templates {
                     "function toggleMembers(checkbox) {
                         const list = document.querySelector('.members_list');
                         list.style.display = checkbox.checked ? 'none' : 'block';
-                        const checkboxes = list.querySelectorAll('input[type=\"checkbox\"]');
-                        checkboxes.forEach(cb => cb.disabled = checkbox.checked);
+                        const select = document.getElementById('payers_select');
+                        if (select) {
+                            select.disabled = checkbox.checked;
+                        }
                     }"
                 }
             }

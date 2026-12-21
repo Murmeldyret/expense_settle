@@ -8,11 +8,10 @@ body {
 }
 
 .container {
-    /* Centered horizontally on all devices */
-    margin: 0 auto;
-    /* Slightly narrower on desktop (90% of viewport), still fine on mobile */
-    width: 90%;
+    /* Mobile-first: take full width on small screens */
+    width: 100%;
     max-width: 90%;
+    margin: 0 auto;
     padding: 0.6rem;
     background-color: #f8f9fa;
     box-shadow: 0 1.5px 8px rgba(0, 0, 0, 0.08);
@@ -49,6 +48,29 @@ input[type="text"]:focus {
     outline: none;
     border-color: #9ACD32;
     box-shadow: 0 0 0 1.5px rgba(154, 205, 50, 0.3);
+}
+
+select[multiple] {
+    width: 100%;
+    padding: 0.6rem;
+    border: 1px solid #ddd;
+    border-radius: 3px;
+    font-size: 0.95rem;
+    background-color: white;
+    min-height: 150px;
+}
+
+select[multiple]:focus {
+    outline: none;
+    border-color: #9ACD32;
+    box-shadow: 0 0 0 1.5px rgba(154, 205, 50, 0.3);
+}
+
+.hint {
+    font-size: 0.8rem;
+    color: #888;
+    margin-top: 0.3rem;
+    font-style: italic;
 }
 
 button {
