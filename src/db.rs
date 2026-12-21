@@ -180,6 +180,12 @@ pub fn remove_group_member(conn: &Connection, group_id: Uuid, user_id: Uuid) -> 
     ).map(|_| ())
 }
 
+pub fn delete_expense(conn: &mut Connection, expense_id: Uuid) -> Result<(), duckdb::Error> {
+    conn.execute("DELETE FROM expense_shares WHERE expense_id = ?", [expense_id])?;
+    conn.execute("DELETE FROM expenses WHERE id = ?", [expense_id])?;
+    Ok(())
+}
+
 pub fn close_group(conn: &mut Connection, group_id: Uuid) -> Result<(), duckdb::Error> {
     let tx = conn.transaction().map_err(|e| e)?;
     

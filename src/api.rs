@@ -6,7 +6,7 @@ use actix_web::{
     dev::{ServiceFactory, ServiceRequest},
     get,
     http::header,
-    post, web,
+    post, delete, web,
 };
 use duckdb::DuckdbConnectionManager;
 use r2d2::ManageConnection;
@@ -24,6 +24,7 @@ where
         .service(update_settings)
         .service(join_group)
         .service(create_expense)
+        .service(delete_expense)
         .service(remove_member)
         .service(close_group)
 }
@@ -73,6 +74,11 @@ struct LoginRequest {
     phone_number: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+struct CreateUserQuery {
+    next: Option<String>,
+}
+
 #[post("/api/group/new")]
 async fn new_group(
     db: web::Data<Arc<DuckdbConnectionManager>>,
@@ -116,7 +122,8 @@ async fn new_group(
 async fn create_user(
     db: web::Data<Arc<DuckdbConnectionManager>>,
     auth: web::Data<Arc<AuthManager>>,
-    req: web::Form<LoginRequest>,
+    query: web::Query<CreateUserQuery>,
+    form: web::Form<LoginRequest>,
 ) -> HttpResponse {
     let mut conn = match db.connect() {
         Ok(c) => c,
@@ -128,17 +135,19 @@ async fn create_user(
     let tx = conn.transaction().expect("Failed to start transaction");
     let user_id = crate::db::create_user(
         &tx,
-        req.name.clone(),
-        req.reg_number.clone(),
-        req.account_number.clone(),
-        req.phone_number.clone(),
+        form.name.clone(),
+        form.reg_number.clone(),
+        form.account_number.clone(),
+        form.phone_number.clone(),
     );
     tx.commit().expect("Failed to commit user creation");
 
     let encrypted_uuid = auth.encrypt_uuid(user_id).expect("Encryption failed");
 
+    let redirect_url = query.next.clone().unwrap_or_else(|| "/".to_string());
+
     HttpResponse::Found()
-        .insert_header((header::LOCATION, "/"))
+        .insert_header((header::LOCATION, redirect_url))
         .cookie(build_auth_cookie(encrypted_uuid))
         .finish()
 }
@@ -268,7 +277,9 @@ async fn join_group(
             crate::db::join_group(&tx, group_id, user_id);
             tx.commit().expect("Failed to commit group join");
 
-            return HttpResponse::Ok().json(serde_json::json!({ "status": "joined" }));
+            return HttpResponse::Found()
+                .insert_header((header::LOCATION, format!("/group/{group_id}")))
+                .finish();
         }
     }
 
@@ -359,6 +370,53 @@ async fn close_group(
     HttpResponse::Found()
         .insert_header((header::LOCATION, "/"))
         .finish()
+}
+
+#[delete("/api/expense/{uuid}")]
+async fn delete_expense(
+    db: web::Data<Arc<DuckdbConnectionManager>>,
+    auth: web::Data<Arc<AuthManager>>,
+    path: web::Path<Uuid>,
+    req: actix_web::HttpRequest,
+) -> HttpResponse {
+    let expense_id = path.into_inner();
+    let mut conn = match db.connect() {
+        Ok(c) => c,
+        Err(_) => return HttpResponse::InternalServerError().finish(),
+    };
+
+    // 1. Verify authentication
+    let cookie = req.cookie("auth_token");
+    let user_id = match cookie {
+        Some(c) => match auth.decrypt_uuid(&c.value()) {
+            Ok(id) => id,
+            Err(_) => return HttpResponse::Unauthorized().finish(),
+        },
+        None => return HttpResponse::Unauthorized().finish(),
+    };
+
+    // 2. Verify the user is allowed to delete
+    let group_id: Option<Uuid> = conn.query_row(
+        "SELECT group_id FROM expenses WHERE id = ?",
+        [expense_id],
+        |row| row.get(0),
+    ).ok().flatten();
+
+    let group_id = match group_id {
+        Some(id) => id,
+        None => return HttpResponse::NotFound().body("Expense not found"),
+    };
+
+    if !crate::db::is_group_member(&conn, group_id, user_id) {
+        return HttpResponse::Forbidden().body("You are not a member of the group");
+    }
+
+    // 3. Delete expense
+    if let Err(_) = crate::db::delete_expense(&mut conn, expense_id) {
+        return HttpResponse::InternalServerError().finish();
+    }
+
+    HttpResponse::Ok().body("Expense deleted")
 }
 
 #[post("/api/expense/{uuid}/create")]

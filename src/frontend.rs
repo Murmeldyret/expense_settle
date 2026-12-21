@@ -3,12 +3,12 @@ use std::{collections::HashMap, fs, path::PathBuf, sync::Arc};
 use actix_web::{
     App, Error, HttpRequest, HttpResponse, Responder,
     dev::{ServiceFactory, ServiceRequest},
-    get,
+    get, post,
     http::header,
     web,
 };
 use duckdb::DuckdbConnectionManager;
-use maud::html;
+use maud::{DOCTYPE, html};
 use r2d2::ManageConnection;
 use uuid::Uuid;
 
@@ -18,7 +18,9 @@ where
 {
     app.service(index)
         .service(style)
+        .service(script)
         .service(group)
+        .service(join_group)
         .service(settings)
         .service(expense_new)
         .service(user_add)
@@ -35,8 +37,11 @@ async fn index(_db: web::Data<Arc<DuckdbConnectionManager>>, req: HttpRequest) -
     let header = templates::header("Create new group");
     let form = templates::new_group_form();
     let full_markup = html! {
-        ( header )
-        body {(form)}
+        (DOCTYPE)
+        html {
+            head { (header) }
+            body { (form) }
+        }
     };
     HttpResponse::Ok().body(full_markup)
 }
@@ -49,6 +54,17 @@ async fn style() -> impl Responder {
     let content = fs::read_to_string(path).expect("Failed to read style.css");
     HttpResponse::Ok()
         .content_type("text/css")
+        .body(content)
+}
+
+#[get("/script.js")]
+async fn script() -> impl Responder {
+    let path: PathBuf = "public/script.js"
+        .parse()
+        .expect("Failed to parse script.js path");
+    let content = fs::read_to_string(path).expect("Failed to read script.js");
+    HttpResponse::Ok()
+        .content_type("application/javascript")
         .body(content)
 }
 
@@ -129,28 +145,92 @@ async fn group(
         .get("Host")
         .and_then(|h| h.to_str().ok())
         .unwrap_or("localhost");
-    let join_link = templates::join_link(format!("http://{}/api/group/{}/join", domain, uuid));
+    let join_link = templates::join_link(format!("http://{}/group/{}/join", domain, uuid));
     let settings_link = templates::settings_link(uuid);
 
     let full_markup = html! {
-        ( header )
-        body {
-            div.container {
-                (expense_list)
-            }
-            footer {
+        (DOCTYPE)
+        html {
+            head { (header) }
+            body {
                 div.container {
-                    @if invite_enabled {
-                        (join_link)
-                        hr;
+                    (expense_list)
+                }
+                footer {
+                    div.container {
+                        @if invite_enabled {
+                            (join_link)
+                            hr;
+                        }
+                        (settings_link)
                     }
-                    (settings_link)
                 }
             }
         }
     };
 
     HttpResponse::Ok().body(full_markup)
+}
+
+#[get("/group/{uuid}/join")]
+async fn join_group(
+    _db: web::Data<Arc<DuckdbConnectionManager>>,
+    auth_manager: web::Data<Arc<crate::auth::AuthManager>>,
+    path: web::Path<Uuid>,
+    req: HttpRequest,
+) -> impl Responder {
+    let group_id = path.into_inner();
+
+    // 1. Verify authentication
+    let auth_token = match req.cookie("auth_token") {
+        Some(cookie) => cookie.value().to_string(),
+        None => {
+            let next = format!("/group/{}/join", group_id);
+            return HttpResponse::Found()
+                .insert_header((header::LOCATION, format!("/user/add?next={}", next)))
+                .finish();
+        }
+    };
+
+    let user_id = match auth_manager.decrypt_uuid(&auth_token) {
+        Ok(id) => id,
+        Err(_) => {
+            let next = format!("/group/{}/join", group_id);
+            return HttpResponse::Found()
+                .insert_header((header::LOCATION, format!("/user/add?next={}", next)))
+                .finish();
+        }
+    };
+
+    let pool = _db.clone();
+    let conn = match pool.connect() {
+        Ok(c) => c,
+        Err(_) => return HttpResponse::InternalServerError().body("DB error"),
+    };
+
+    if crate::db::is_group_member(&conn, group_id, user_id) {
+        return HttpResponse::Found()
+            .insert_header((header::LOCATION, format!("/group/{}", group_id)))
+            .finish();
+    }
+
+    let group_name = crate::db::fetch_group_name(&conn, group_id);
+    let creator_id = crate::db::fetch_group_creator(&conn, group_id);
+    let creator_name = match creator_id {
+        Some(id) => crate::db::fetch_user_name(&conn, id).unwrap_or_else(|| "Unknown".to_string()),
+        None => "Unknown".to_string(),
+    };
+
+    let header = templates::header("Join Group");
+    let page = templates::join_page(group_name, creator_name, group_id);
+
+    HttpResponse::Ok().body(html! {
+        (DOCTYPE)
+        html {
+            head { (header) }
+            body { (page) }
+        }
+    })
 }
 
 #[get("/group/{uuid}/settings")]
@@ -208,28 +288,31 @@ async fn settings(
     let back_link = templates::back_link(uuid);
 
     let full_markup = html! {
-        ( header )
-        body {
-            div.container {
-                (member_list)
-                hr;
-                form action=(format!("/api/group/{}/settings/update", uuid)) method="post" {
-                    (invite_toggle)
-                    div.form-actions {
-                        button type="submit" class="btn" { "Save Settings" }
+        (DOCTYPE)
+        html {
+            head { (header) }
+            body {
+                div.container {
+                    (member_list)
+                    hr;
+                    form action=(format!("/api/group/{}/settings/update", uuid)) method="post" {
+                        (invite_toggle)
+                        div.form-actions {
+                            button type="submit" class="btn" { "Save Settings" }
+                        }
                     }
-                }
-                @if creator_id == Some(user_id) {
-                    div.close-group-section {
-                        form action=(format!("/api/group/{}/close", uuid)) method="post" onsubmit="return confirm('Are you sure you want to close this group? This will permanently delete all data associated with this group.');" {
-                            button type="submit" class="btn-danger" { "Close Group" }
+                    @if creator_id == Some(user_id) {
+                        div.close-group-section {
+                            form action=(format!("/api/group/{}/close", uuid)) method="post" onsubmit="return confirm('Are you sure you want to close this group? This will permanently delete all data associated with this group.');" {
+                                button type="submit" class="btn-danger" { "Close Group" }
+                            }
                         }
                     }
                 }
-            }
-            footer {
-                div.container {
-                    (back_link)
+                footer {
+                    div.container {
+                        (back_link)
+                    }
                 }
             }
         }
@@ -281,32 +364,42 @@ async fn expense_new(
     let header = templates::header("Add New Expense");
     let form = templates::expense_new_form(uuid, members);
 
-    HttpResponse::Ok().body(html! { (header) body { (form) } })
+    HttpResponse::Ok().body(html! {
+        (DOCTYPE)
+        html {
+            head { (header) }
+            body { (form) }
+        }
+    })
 }
 
 #[get("/user/add")]
-async fn user_add() -> impl Responder {
+async fn user_add(query: web::Query<std::collections::HashMap<String, String>>) -> impl Responder {
+    let next = query.get("next").cloned().unwrap_or_default();
     let header = templates::header("Create User");
-    let form = templates::user_add_form();
+    let form = templates::user_add_form(next);
     let full_markup = html! {
-        ( header )
-        body { (form) }
+        (DOCTYPE)
+        html {
+            head { (header) }
+            body { (form) }
+        }
     };
     HttpResponse::Ok().body(full_markup)
 }
 
 mod templates {
     use crate::db::ExpenseWithShares;
-    use maud::{DOCTYPE, Markup, html};
+    use maud::{Markup, html};
     use uuid::Uuid;
 
     pub fn header(title: &str) -> Markup {
         html! {
-            (DOCTYPE)
             meta charset="UTF-8";
             meta name="viewport" content="width=device-width, initial-scale=1.0";
             title { (title) }
             link rel="stylesheet" type="text/css" href="/style.css";
+            script src="/script.js" defer {};
         }
     }
 
@@ -327,11 +420,16 @@ mod templates {
         }
     }
 
-    pub fn user_add_form() -> Markup {
+    pub fn user_add_form(next: String) -> Markup {
+        let action = if next.is_empty() {
+            "/api/user/create".to_string()
+        } else {
+            format!("/api/user/create?next={}", next)
+        };
         html! {
             div.container {
                 h1 { "Create Your User" }
-                form action="/api/user/create" method="post" {
+                form action=(action) method="post" {
                     label for="name" { "Name" }
                     input id="name" name="name" required type="text";
                     label for="reg_number" { "Registration Number" }
@@ -350,7 +448,7 @@ mod templates {
         html! {
             div.container {
                 h1 { "Add New Expense" }
-                form action=(format!("/api/expense/{}/create", group_uuid)) method="post" {
+                form id="expense-form" action=(format!("/api/expense/{}/create", group_uuid)) method="post" {
                     label for="description" { "Description" }
                     input id="description" name="description" required type="text";
 
@@ -359,15 +457,15 @@ mod templates {
 
                     div.switch-container {
                         label class="switch" {
-                            input id="everyone_pays" type="checkbox" name="everyone_pays" onchange="toggleMembers(this)";
+                            input id="everyone_pays" type="checkbox" name="everyone_pays" checked onchange="toggleMembers(this)";
                             span.slider { }
                             " Everyone pays"
                         }
                     }
 
-                    div.members_list {
+                    div.members_list style="display: none;" {
                         h2 { "Who should pay?" }
-                        select id="payers_select" name="payers" multiple {
+                        select id="payers_select" name="payers" multiple disabled {
                             @for (id, name) in members {
                                 option value=(id.to_string()) { (name) }
                             }
@@ -376,16 +474,6 @@ mod templates {
                     }
 
                     button type="submit" { "Create Expense" }
-                }
-                script {
-                    "function toggleMembers(checkbox) {
-                        const list = document.querySelector('.members_list');
-                        list.style.display = checkbox.checked ? 'none' : 'block';
-                        const select = document.getElementById('payers_select');
-                        if (select) {
-                            select.disabled = checkbox.checked;
-                        }
-                    }"
                 }
             }
         }
@@ -405,6 +493,7 @@ mod templates {
                             div.expense-top {
                                 span.description { (e.description) }
                                 span.amount { (format!("{:.2}", e.amount)) " kr." }
+                                button.btn-delete onclick=(format!("deleteExpense('{}')", e.id)) { "✕" }
                             }
                             div.expense-bottom {
                                 span.user { "Paid by: " (e.source_name) }
@@ -443,11 +532,13 @@ mod templates {
                 ul {
                     @for (id, name) in members {
                         li {
-                            strong { (name) }
-                            @if creator_id == Some(current_user_id) && *id != current_user_id {
-                                form action=(format!("/api/group/{}/member/remove", group_uuid)) method="post" style="display: inline; margin-left: 10px;" {
-                                    input type="hidden" name="user_id" value=(id.to_string());
-                                    button type="submit" class="btn-small" { "Remove" }
+                            div style="display: flex; justify-content: space-between; align-items: center;" {
+                                strong { (name) }
+                                @if creator_id == Some(current_user_id) && *id != current_user_id {
+                                    form action=(format!("/api/group/{}/member/remove", group_uuid)) method="post" style="display: inline;" {
+                                        input type="hidden" name="user_id" value=(id.to_string());
+                                        button type="submit" class="btn-delete" { "✕" }
+                                    }
                                 }
                             }
                         }
@@ -476,6 +567,19 @@ mod templates {
             div.join-section {
                 label { "Join Link: " }
                 input type="text" value=(full_url) readonly style="width: 100%;";
+            }
+        }
+    }
+
+    pub fn join_page(group_name: String, creator_name: String, group_uuid: Uuid) -> Markup {
+        html! {
+            div.container {
+                h1 { "Join Group" }
+                p { "You are about to join " strong { (group_name) } "." }
+                p { "Created by: " strong { (creator_name) } }
+                form action=(format!("/api/group/{}/join", group_uuid)) method="post" {
+                    button type="submit" { "Join" }
+                }
             }
         }
     }
