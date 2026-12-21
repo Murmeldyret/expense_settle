@@ -3,9 +3,9 @@ use std::{collections::HashMap, fs, path::PathBuf, sync::Arc};
 use actix_web::{
     App, Error, HttpRequest, HttpResponse, Responder,
     dev::{ServiceFactory, ServiceRequest},
-    get, post,
+    get,
     http::header,
-    web,
+    post, web,
 };
 use duckdb::DuckdbConnectionManager;
 use maud::{DOCTYPE, html};
@@ -52,9 +52,7 @@ async fn style() -> impl Responder {
         .parse()
         .expect("Failed to parse style.css path");
     let content = fs::read_to_string(path).expect("Failed to read style.css");
-    HttpResponse::Ok()
-        .content_type("text/css")
-        .body(content)
+    HttpResponse::Ok().content_type("text/css").body(content)
 }
 
 #[get("/script.js")]
@@ -116,6 +114,7 @@ async fn group(
     let invite_enabled = crate::db::fetch_invite_status(&conn, uuid);
     let expenses = crate::db::fetch_group_expenses(&conn, uuid);
     let shares = crate::db::fetch_group_shares(&conn, uuid);
+    let user_state = crate::db::fetch_user_current_state(&conn, user_id);
 
     let mut shares_map: HashMap<Uuid, Vec<(String, f64)>> = HashMap::new();
     for share in &shares {
@@ -138,6 +137,7 @@ async fn group(
         .collect();
 
     let header = templates::header(&format!("Group: {}", group_name));
+    let user_state_markup = templates::user_state(user_state);
     let expense_list = templates::expense_list(uuid, &expenses_with_shares);
 
     let domain = req
@@ -154,6 +154,7 @@ async fn group(
             head { (header) }
             body {
                 div.container {
+                    (user_state_markup)
                     (expense_list)
                 }
                 footer {
@@ -392,6 +393,32 @@ mod templates {
     use crate::db::ExpenseWithShares;
     use maud::{Markup, html};
     use uuid::Uuid;
+
+    pub fn user_state(state: f64) -> Markup {
+        let color = if state < 0.0 {
+            "red"
+        } else if state > 0.0 {
+            "green"
+        } else {
+            "black"
+        };
+        let text = if state < 0.0 {
+            "You owe: "
+        } else if state > 0.0 {
+            "You are owed: "
+        } else {
+            "Your balance is: "
+        };
+
+        html! {
+            div.user-state-banner {
+                p {
+                    strong { (text) }
+                    span style=(format!("color: {}; font-weight: bold;", color)) { (format!("{:.2}", state.abs())) " kr." }
+                }
+            }
+        }
+    }
 
     pub fn header(title: &str) -> Markup {
         html! {

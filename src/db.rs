@@ -1,9 +1,9 @@
-use uuid::Uuid;
 use duckdb::Connection;
-use std::sync::Arc;
 use duckdb::DuckdbConnectionManager;
 use once_cell::sync::OnceCell;
 use r2d2::ManageConnection;
+use std::sync::Arc;
+use uuid::Uuid;
 
 pub static DB_POOL: OnceCell<Arc<DuckdbConnectionManager>> = OnceCell::new();
 
@@ -63,7 +63,13 @@ pub fn add_member(conn: &Connection, group_id: Uuid, user_id: Uuid) {
     .expect("Failed to add member to group");
 }
 
-pub fn create_user(conn: &Connection, name: String, reg_number: String, account_number: String, phone_number: Option<String>) -> Uuid {
+pub fn create_user(
+    conn: &Connection,
+    name: String,
+    reg_number: String,
+    account_number: String,
+    phone_number: Option<String>,
+) -> Uuid {
     conn.query_row(
         "INSERT INTO users (name, reg_number, account_number, phone_number) VALUES (?, ?, ?, ?) RETURNING id;",
         (name, reg_number, account_number, phone_number),
@@ -88,9 +94,11 @@ pub fn fetch_group_name(conn: &Connection, group_id: Uuid) -> String {
 }
 
 pub fn fetch_group_creator(conn: &Connection, group_id: Uuid) -> Option<Uuid> {
-    conn.query_row("SELECT creator_id FROM groups WHERE id = ?", [group_id], |row| {
-        row.get(0)
-    })
+    conn.query_row(
+        "SELECT creator_id FROM groups WHERE id = ?",
+        [group_id],
+        |row| row.get(0),
+    )
     .ok()
     .flatten()
 }
@@ -120,7 +128,13 @@ pub fn join_group(conn: &Connection, group_id: Uuid, user_id: Uuid) {
     .expect("Failed to join group");
 }
 
-pub fn create_expense(conn: &Connection, group_id: Uuid, user_id: Uuid, description: Option<String>, amount: f64) -> Uuid {
+pub fn create_expense(
+    conn: &Connection,
+    group_id: Uuid,
+    user_id: Uuid,
+    description: Option<String>,
+    amount: f64,
+) -> Uuid {
     conn.query_row(
         "INSERT INTO expenses (group_id, user_id_source, description, amount) VALUES (?, ?, ?, ?) RETURNING id;",
         (group_id, user_id, description, amount),
@@ -133,7 +147,9 @@ pub fn fetch_group_member_ids(conn: &Connection, group_id: Uuid) -> Vec<Uuid> {
     let mut stmt = conn
         .prepare("SELECT user_id FROM group_members WHERE group_id = ?")
         .expect("Failed to prepare member ids query");
-    let mut rows = stmt.query([group_id]).expect("Failed to execute member ids query");
+    let mut rows = stmt
+        .query([group_id])
+        .expect("Failed to execute member ids query");
     let mut ids = Vec::new();
     while let Some(row) = rows.next().expect("Failed to get next member id row") {
         ids.push(row.get(0).expect("Failed to get member id"));
@@ -153,7 +169,9 @@ pub fn fetch_group_member_names(conn: &Connection, group_id: Uuid) -> Vec<String
     let mut stmt = conn
         .prepare("SELECT u.name FROM group_members gm JOIN users u ON gm.user_id = u.id WHERE gm.group_id = $1 ORDER BY u.name ASC")
         .expect("Failed to prepare member names query");
-    let mut rows = stmt.query([group_id]).expect("Failed to execute member names query");
+    let mut rows = stmt
+        .query([group_id])
+        .expect("Failed to execute member names query");
     let mut names = Vec::new();
     while let Some(row) = rows.next().expect("Failed to get next member row") {
         names.push(row.get(0).expect("Failed to get member name"));
@@ -165,37 +183,53 @@ pub fn fetch_group_member_identities(conn: &Connection, group_id: Uuid) -> Vec<(
     let mut stmt = conn
         .prepare("SELECT u.id, u.name FROM group_members gm JOIN users u ON gm.user_id = u.id WHERE gm.group_id = $1 ORDER BY u.name ASC")
         .expect("Failed to prepare member identities query");
-    let mut rows = stmt.query([group_id]).expect("Failed to execute member identities query");
+    let mut rows = stmt
+        .query([group_id])
+        .expect("Failed to execute member identities query");
     let mut members = Vec::new();
     while let Some(row) = rows.next().expect("Failed to get next member identity row") {
-        members.push((row.get(0).expect("Failed to get member id"), row.get(1).expect("Failed to get member name")));
+        members.push((
+            row.get(0).expect("Failed to get member id"),
+            row.get(1).expect("Failed to get member name"),
+        ));
     }
     members
 }
 
-pub fn remove_group_member(conn: &Connection, group_id: Uuid, user_id: Uuid) -> Result<(), duckdb::Error> {
+pub fn remove_group_member(
+    conn: &Connection,
+    group_id: Uuid,
+    user_id: Uuid,
+) -> Result<(), duckdb::Error> {
     conn.execute(
         "DELETE FROM group_members WHERE group_id = ? AND user_id = ?",
         (group_id, user_id),
-    ).map(|_| ())
+    )
+    .map(|_| ())
 }
 
 pub fn delete_expense(conn: &mut Connection, expense_id: Uuid) -> Result<(), duckdb::Error> {
-    conn.execute("DELETE FROM expense_shares WHERE expense_id = ?", [expense_id])?;
+    conn.execute(
+        "DELETE FROM expense_shares WHERE expense_id = ?",
+        [expense_id],
+    )?;
     conn.execute("DELETE FROM expenses WHERE id = ?", [expense_id])?;
     Ok(())
 }
 
 pub fn close_group(conn: &mut Connection, group_id: Uuid) -> Result<(), duckdb::Error> {
     let tx = conn.transaction().map_err(|e| e)?;
-    
+
     tx.execute("DELETE FROM expense_shares WHERE expense_id IN (SELECT id FROM expenses WHERE group_id = ?)", [group_id])?;
     tx.execute("DELETE FROM expenses WHERE group_id = ?", [group_id])?;
     tx.execute("DELETE FROM group_members WHERE group_id = ?", [group_id])?;
-    tx.execute("DELETE FROM group_invitations WHERE group_id = ?", [group_id])?;
+    tx.execute(
+        "DELETE FROM group_invitations WHERE group_id = ?",
+        [group_id],
+    )?;
     tx.execute("DELETE FROM transactions WHERE group_id = ?", [group_id])?;
     tx.execute("DELETE FROM groups WHERE id = ?", [group_id])?;
-    
+
     tx.commit().map_err(|e| e)
 }
 
@@ -203,7 +237,9 @@ pub fn fetch_group_expenses(conn: &Connection, group_id: Uuid) -> Vec<ExpenseRec
     let mut stmt = conn
         .prepare("SELECT e.id, e.description, e.amount, u.name AS source_name, strftime(e.created_at, '%Y-%m-%d %H:%M:%S') AS created_at_str FROM expenses e JOIN users u ON e.user_id_source = u.id WHERE e.group_id = $1 ORDER BY e.created_at DESC")
         .expect("Failed to prepare expenses query");
-    let mut rows = stmt.query([group_id]).expect("Failed to execute expenses query");
+    let mut rows = stmt
+        .query([group_id])
+        .expect("Failed to execute expenses query");
     let mut expenses = Vec::new();
     while let Some(row) = rows.next().expect("Failed to get next expense row") {
         expenses.push(ExpenseRecord {
@@ -221,7 +257,9 @@ pub fn fetch_group_shares(conn: &Connection, group_id: Uuid) -> Vec<ShareRecord>
     let mut stmt = conn
         .prepare("SELECT es.expense_id, us.name AS user_name, es.amount_covered FROM expense_shares es JOIN users us ON es.user_id = us.id JOIN expenses e ON es.expense_id = e.id WHERE e.group_id = $1")
         .expect("Failed to prepare shares query");
-    let mut rows = stmt.query([group_id]).expect("Failed to execute shares query");
+    let mut rows = stmt
+        .query([group_id])
+        .expect("Failed to execute shares query");
     let mut shares = Vec::new();
     while let Some(row) = rows.next().expect("Failed to get next share row") {
         shares.push(ShareRecord {
@@ -231,4 +269,19 @@ pub fn fetch_group_shares(conn: &Connection, group_id: Uuid) -> Vec<ShareRecord>
         });
     }
     shares
+}
+
+pub fn fetch_user_current_state(conn: &Connection, user_id: Uuid) -> f64 {
+    conn.query_row(
+        "SELECT 
+            COALESCE((SELECT SUM(es.amount_covered) FROM expenses e LEFT JOIN expense_shares es ON e.id = es.expense_id WHERE e.user_id_source = ? AND e.user_id_source != es.user_id), 0.0) + 
+            COALESCE((SELECT SUM(amount) FROM transactions WHERE user_id_source = ?), 0.0) - 
+            COALESCE((SELECT SUM(es.amount_covered) 
+                      FROM expense_shares es 
+                      JOIN expenses e ON es.expense_id = e.id 
+                      WHERE es.user_id = ? AND e.user_id_source != ?), 0.0)",
+        [user_id, user_id, user_id, user_id],
+        |row| row.get(0),
+    )
+    .unwrap_or(0.0)
 }
