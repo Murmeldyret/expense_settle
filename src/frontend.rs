@@ -47,7 +47,9 @@ async fn style() -> impl Responder {
         .parse()
         .expect("Failed to parse style.css path");
     let content = fs::read_to_string(path).expect("Failed to read style.css");
-    HttpResponse::Ok().body(content)
+    HttpResponse::Ok()
+        .content_type("text/css")
+        .body(content)
 }
 
 #[get("/group/{uuid}")]
