@@ -120,6 +120,31 @@ button:hover {
     background-color: #5a6268;
 }
 
+.btn-profile {
+    padding: 0;
+    font-size: 1.5rem;
+    background-color: transparent;
+    color: #666;
+    text-decoration: none;
+    cursor: pointer;
+    text-align: center;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 2.2rem;
+    height: 2.2rem;
+}
+
+.btn-profile:hover {
+    color: #333;
+}
+
+.top-right-nav {
+    position: absolute;
+    top: 1rem;
+    right: 1rem;
+}
+
 .btn-small {
     padding: 0.2rem 0.5rem;
     font-size: 0.75rem;

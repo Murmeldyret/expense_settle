@@ -28,6 +28,8 @@ where
         .service(settings)
         .service(expense_new)
         .service(user_add)
+        .service(user_edit)
+        .service(user_update)
         .service(settle)
         .service(pay)
         .service(create_transaction)
@@ -49,7 +51,10 @@ async fn index(_db: web::Data<Arc<DuckdbConnectionManager>>, req: HttpRequest) -
         (DOCTYPE)
         html {
             head { (header) }
-            body { (form) }
+            body {
+                (templates::profile_edit_link(req.path()))
+                (form)
+            }
         }
     };
     HttpResponse::Ok().body(full_markup)
@@ -183,6 +188,7 @@ async fn group(
         html {
             head { (header) }
             body {
+                (templates::profile_edit_link(req.path()))
                 div.container {
                     (user_state_markup)
                     (unconfirmed_markup)
@@ -312,7 +318,10 @@ async fn settle(
         (DOCTYPE)
         html {
             head { (header) }
-            body { (settle_page) }
+            body {
+                (templates::profile_edit_link(req.path()))
+                (settle_page)
+            }
         }
     })
 }
@@ -385,7 +394,10 @@ async fn join_group(
         (DOCTYPE)
         html {
             head { (header) }
-            body { (page) }
+            body {
+                (templates::profile_edit_link(req.path()))
+                (page)
+            }
         }
     })
 }
@@ -461,6 +473,7 @@ async fn settings(
         html {
             head { (header) }
             body {
+                (templates::profile_edit_link(req.path()))
                 div.container {
                     (member_list)
                     hr;
@@ -549,7 +562,10 @@ async fn expense_new(
         (DOCTYPE)
         html {
             head { (header) }
-            body { (form) }
+            body {
+                (templates::profile_edit_link(req.path()))
+                (form)
+            }
         }
     })
 }
@@ -567,6 +583,105 @@ async fn user_add(query: web::Query<std::collections::HashMap<String, String>>) 
         }
     };
     HttpResponse::Ok().body(full_markup)
+}
+
+#[get("/user/edit")]
+async fn user_edit(
+    _db: web::Data<Arc<DuckdbConnectionManager>>,
+    auth_manager: web::Data<Arc<crate::auth::AuthManager>>,
+    req: HttpRequest,
+    query: web::Query<std::collections::HashMap<String, String>>,
+) -> impl Responder {
+    let auth_token = match req.cookie("auth_token") {
+        Some(cookie) => cookie.value().to_string(),
+        None => {
+            return HttpResponse::Found()
+                .insert_header((header::LOCATION, "/user/add"))
+                .finish();
+        }
+    };
+
+    let user_id = match auth_manager.decrypt_uuid(&auth_token) {
+        Ok(id) => id,
+        Err(_) => {
+            return HttpResponse::Found()
+                .insert_header((header::LOCATION, "/user/add"))
+                .finish();
+        }
+    };
+
+    let pool = _db.clone();
+    let conn = match pool.connect() {
+        Ok(c) => c,
+        Err(_) => return HttpResponse::InternalServerError().body("DB error"),
+    };
+
+    let user_info = match crate::db::fetch_user_bank_info(&conn, user_id) {
+        Some(info) => info,
+        None => return HttpResponse::NotFound().body("User not found"),
+    };
+
+    let next = query.get("next").cloned().unwrap_or_else(|| "/".to_string());
+    let header = templates::header("Edit Profile");
+    let form = templates::user_edit_form_with_next(user_info, next);
+
+    HttpResponse::Ok().body(html! {
+        (DOCTYPE)
+        html {
+            head { (header) }
+            body {
+                (templates::profile_edit_link(req.path()))
+                (form)
+            }
+        }
+    })
+}
+
+#[post("/api/user/update")]
+async fn user_update(
+    _db: web::Data<Arc<DuckdbConnectionManager>>,
+    auth_manager: web::Data<Arc<crate::auth::AuthManager>>,
+    req: HttpRequest,
+    query: web::Query<std::collections::HashMap<String, String>>,
+    form: web::Form<std::collections::HashMap<String, String>>,
+) -> impl Responder {
+    let auth_token = match req.cookie("auth_token") {
+        Some(cookie) => cookie.value().to_string(),
+        None => return HttpResponse::Unauthorized().finish(),
+    };
+
+    let user_id = match auth_manager.decrypt_uuid(&auth_token) {
+        Ok(id) => id,
+        Err(_) => return HttpResponse::Unauthorized().finish(),
+    };
+
+    let name = form.get("name").cloned().unwrap_or_default();
+    let reg_number = form.get("reg_number").cloned().unwrap_or_default();
+    let account_number = form.get("account_number").cloned().unwrap_or_default();
+    let phone_number = form.get("phone_number").cloned();
+
+    let pool = _db.clone();
+    let conn = match pool.connect() {
+        Ok(c) => c,
+        Err(_) => return HttpResponse::InternalServerError().body("DB error"),
+    };
+
+    crate::db::update_user_bank_info(
+        &conn,
+        user_id,
+        crate::db::UserBankInfo {
+            name,
+            reg_number,
+            account_number,
+            phone_number,
+        },
+    );
+
+    let next = query.get("next").cloned().unwrap_or_else(|| "/".to_string());
+
+    HttpResponse::Found()
+        .insert_header((header::LOCATION, next))
+        .finish()
 }
 
 #[get("/group/{uuid}/settle/pay")]
@@ -633,7 +748,10 @@ async fn pay(
         (DOCTYPE)
         html {
             head { (header) }
-            body { (page) }
+            body {
+                (templates::profile_edit_link(req.path()))
+                (page)
+            }
         }
     })
 }

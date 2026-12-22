@@ -29,6 +29,14 @@ pub fn user_state(state: f64) -> Markup {
     }
 }
 
+pub fn profile_edit_link(current_path: &str) -> Markup {
+    html! {
+        div.top-right-nav {
+            a href=(format!("/user/edit?next={}", current_path)) class="btn-profile" title="Edit Profile" { "⚙" }
+        }
+    }
+}
+
 pub fn header(title: &str) -> Markup {
     html! {
         meta charset="UTF-8";
@@ -51,6 +59,26 @@ pub fn new_group_form() -> Markup {
                     placeholder="Enter group name (e.g., Julefrokost)"
                     type="text";
                 button type="submit" { "Create Group" }
+            }
+        }
+    }
+}
+
+pub fn user_edit_form_with_next(info: crate::db::UserBankInfo, next: String) -> Markup {
+    let action = format!("/api/user/update?next={}", next);
+    html! {
+        div.container {
+            h1 { "Edit Your Profile" }
+            form action=(action) method="post" {
+                label for="name" { "Name" }
+                input id="name" name="name" required type="text" value=(info.name);
+                label for="reg_number" { "Registration Number" }
+                input id="reg_number" name="reg_number" required type="text" value=(info.reg_number);
+                label for="account_number" { "Account Number" }
+                input id="account_number" name="account_number" required type="text" value=(info.account_number);
+                label for="phone_number" { "Mobile Number (Optional)" }
+                input id="phone_number" name="phone_number" type="text" value=(info.phone_number.unwrap_or_default());
+                button type="submit" { "Update Profile" }
             }
         }
     }

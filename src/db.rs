@@ -373,6 +373,18 @@ pub fn fetch_unconfirmed_transactions(conn: &Connection, group_id: Uuid, user_id
     transactions
 }
 
+pub fn update_user_bank_info(
+    conn: &Connection,
+    user_id: Uuid,
+    info: UserBankInfo,
+) {
+    conn.execute(
+        "UPDATE users SET name = ?, reg_number = ?, account_number = ?, phone_number = ? WHERE id = ?",
+        (info.name, info.reg_number, info.account_number, info.phone_number, user_id),
+    )
+    .expect("Failed to update user bank info");
+}
+
 pub fn user_exists(conn: &Connection, user_id: Uuid) -> bool {
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM users WHERE id = ?)",
