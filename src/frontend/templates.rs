@@ -242,11 +242,7 @@ pub fn settle_page(debts: &[(String, Uuid, f64)], group_uuid: Uuid) -> Markup {
     }
 }
 
-pub fn pay_page(group_name: String, receiver: crate::db::UserBankInfo, amount: f64, comment: String, sender_id: Uuid, receiver_id: Uuid, group_uuid: Uuid) -> Markup {
-    let mobilepay_url = receiver.phone_number.as_ref().filter(|p| !p.trim().is_empty()).map(|phone| {
-        format!("mobilepay://send?phone={}&amount={:.2}&comment={}", phone, amount, comment)
-    });
-
+pub fn pay_page(group_name: String, receiver: crate::db::UserBankInfo, amount: f64, sender_id: Uuid, receiver_id: Uuid, group_uuid: Uuid) -> Markup {
     html! {
         div.container {
             h1 { "Payment Details" }
@@ -255,10 +251,9 @@ pub fn pay_page(group_name: String, receiver: crate::db::UserBankInfo, amount: f
             div.bank-info {
                 p { strong { "Registration Number: " } (receiver.reg_number) }
                 p { strong { "Account Number: " } (receiver.account_number) }
-            }
-
-            @if let Some(url) = mobilepay_url {
-                a href=(url) class="btn" { "Pay with MobilePay" }
+                @if let Some(phone) = receiver.phone_number.as_ref().filter(|p| !p.trim().is_empty()) {
+                    p { strong { "Phone Number: " } (phone) }
+                }
             }
 
             hr;

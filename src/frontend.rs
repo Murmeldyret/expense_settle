@@ -613,11 +613,6 @@ async fn pay(
         None => return HttpResponse::BadRequest().body("Missing or invalid 'amount' parameter"),
     };
 
-    let comment = query
-        .get("comment")
-        .cloned()
-        .unwrap_or_else(|| "Payment".to_string());
-
     let receiver_info = match crate::db::fetch_user_bank_info(&conn, to_user_id) {
         Some(info) => info,
         None => return HttpResponse::NotFound().body("Receiver not found"),
@@ -629,7 +624,6 @@ async fn pay(
         group_name,
         receiver_info,
         amount,
-        comment,
         user_id,
         to_user_id,
         group_id,
