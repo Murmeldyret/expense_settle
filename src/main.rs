@@ -19,12 +19,7 @@ mod middleware;
 async fn main() -> std::io::Result<()> {
     dotenv().ok();
 
-    let mut local_data = dirs::data_local_dir().expect("Could not find local data directory");
-    local_data.push("expense_settle");
-
-    std::fs::create_dir_all(&local_data).expect("Failed to create local data directory");
-
-    let db_path = local_data.join("db.db");
+    let db_path = get_db_path();
 
     let pool =
         Arc::new(duckdb::DuckdbConnectionManager::file(db_path).expect("Could not open database"));
@@ -61,6 +56,21 @@ async fn main() -> std::io::Result<()> {
     .bind((host, port))?
     .run()
     .await
+}
+
+fn get_db_path() -> std::path::PathBuf {
+    if let Ok(env_path) = env::var("DATABASE_PATH") {
+        let path = std::path::PathBuf::from(env_path);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("Failed to create database directory");
+        }
+        path
+    } else {
+        let mut local_data = dirs::data_local_dir().expect("Could not find local data directory");
+        local_data.push("expense_settle");
+        std::fs::create_dir_all(&local_data).expect("Failed to create local data directory");
+        local_data.join("db.db")
+    }
 }
 
 fn migration(conn: &mut Connection) {

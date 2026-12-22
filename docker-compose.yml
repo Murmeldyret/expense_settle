@@ -6,8 +6,10 @@ services:
       - "8080"
     env_file:
       - .env
+    environment:
+      - DATABASE_PATH=/app/data/db.db
     volumes:
-      - ./data:/root/.local/share/expense_settle
+      - ./data:/app/data:Z
 
   caddy:
     image: caddy:latest
@@ -17,9 +19,9 @@ services:
       - "80:80"
       - "443:443"
     volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile
-      - caddy_data:/data
-      - caddy_config:/config
+      - ./Caddyfile:/etc/caddy/Caddyfile:Z
+      - caddy_data:/data:Z
+      - caddy_config:/config:Z
     depends_on:
       - app
 

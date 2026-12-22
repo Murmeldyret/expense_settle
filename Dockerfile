@@ -3,7 +3,7 @@ FROM rust:alpine AS builder
 
 # Install build dependencies
 # duckdb bundled may require cmake and other tools
-RUN apk add --no-cache musl-dev gcc make pkgconfig openssl-dev cmake git
+RUN apk add --no-cache musl-dev build-base pkgconfig openssl-dev cmake git
 
 WORKDIR /usr/src/expense_settle
 COPY . .
