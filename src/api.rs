@@ -55,10 +55,10 @@ where
 #[derive(Debug, Deserialize)]
 struct CreateExpenseForm {
     description: String,
-    amount: String,
+    amount: f64,
     everyone_pays: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_one_or_many")]
-    payers: Vec<Uuid>,
+    #[serde(default)]
+    payers: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -102,6 +102,13 @@ async fn new_group(
         },
         None => return HttpResponse::Unauthorized().finish(),
     };
+
+    if !crate::db::user_exists(&conn, user_id) {
+        return HttpResponse::Found()
+            .cookie(actix_web::cookie::Cookie::build("auth_token", "").path("/").max_age(actix_web::cookie::time::Duration::ZERO).finish())
+            .insert_header((header::LOCATION, "/user/add"))
+            .finish();
+    }
 
     let tx = conn.transaction().expect("Failed to start transaction");
     
@@ -224,6 +231,8 @@ async fn me(
 #[post("/api/group/{uuid}/settings/update")]
 async fn update_settings(
     db: web::Data<Arc<DuckdbConnectionManager>>,
+    auth: web::Data<Arc<AuthManager>>,
+    req: actix_web::HttpRequest,
     path: web::Path<Uuid>,
     form: web::Form<GroupSettingsForm>,
 ) -> HttpResponse {
@@ -232,6 +241,23 @@ async fn update_settings(
         Ok(c) => c,
         Err(_) => return HttpResponse::InternalServerError().finish(),
     };
+
+    // 1. Verify authentication and user existence
+    let cookie = req.cookie("auth_token");
+    let user_id = match cookie {
+        Some(c) => match auth.decrypt_uuid(&c.value()) {
+            Ok(id) => id,
+            Err(_) => return HttpResponse::Unauthorized().finish(),
+        },
+        None => return HttpResponse::Unauthorized().finish(),
+    };
+
+    if !crate::db::user_exists(&conn, user_id) {
+        return HttpResponse::Found()
+            .cookie(actix_web::cookie::Cookie::build("auth_token", "").path("/").max_age(actix_web::cookie::time::Duration::ZERO).finish())
+            .insert_header((header::LOCATION, "/user/add"))
+            .finish();
+    }
 
     let new_enabled = form.enabled.is_some();
 
@@ -256,34 +282,43 @@ async fn join_group(
 
     // 1. Verify authentication
     let cookie = req.cookie("auth_token");
-    if let Some(c) = cookie {
-        if let Ok(user_id) = auth.decrypt_uuid(&c.value()) {
-            let mut conn = match db.connect() {
-                Ok(c) => c,
-                Err(_) => return HttpResponse::InternalServerError().finish(),
-            };
+    let user_id = match cookie {
+        Some(c) => match auth.decrypt_uuid(&c.value()) {
+            Ok(id) => id,
+            Err(_) => return HttpResponse::Unauthorized().finish(),
+        },
+        None => return HttpResponse::Unauthorized().finish(),
+    };
 
-            // 2. Verify if invitations are enabled
-            let enabled: bool = crate::db::fetch_invite_status(&conn, group_id);
+    let mut conn = match db.connect() {
+        Ok(c) => c,
+        Err(_) => return HttpResponse::InternalServerError().finish(),
+    };
 
-            if !enabled {
-                return HttpResponse::Forbidden().json(
-                    serde_json::json!({ "error": "Invitations are disabled for this group" }),
-                );
-            }
-
-            // 3. Join the group
-            let tx = conn.transaction().expect("Failed to start transaction");
-            crate::db::join_group(&tx, group_id, user_id);
-            tx.commit().expect("Failed to commit group join");
-
-            return HttpResponse::Found()
-                .insert_header((header::LOCATION, format!("/group/{group_id}")))
-                .finish();
-        }
+    if !crate::db::user_exists(&conn, user_id) {
+        return HttpResponse::Found()
+            .cookie(actix_web::cookie::Cookie::build("auth_token", "").path("/").max_age(actix_web::cookie::time::Duration::ZERO).finish())
+            .insert_header((header::LOCATION, "/user/add"))
+            .finish();
     }
 
-    HttpResponse::Unauthorized().finish()
+    // 2. Verify if invitations are enabled
+    let enabled: bool = crate::db::fetch_invite_status(&conn, group_id);
+
+    if !enabled {
+        return HttpResponse::Forbidden().json(
+            serde_json::json!({ "error": "Invitations are disabled for this group" }),
+        );
+    }
+
+    // 3. Join the group
+    let tx = conn.transaction().expect("Failed to start transaction");
+    crate::db::join_group(&tx, group_id, user_id);
+    tx.commit().expect("Failed to commit group join");
+
+    HttpResponse::Found()
+        .insert_header((header::LOCATION, format!("/group/{group_id}")))
+        .finish()
 }
 
 #[derive(Debug, Deserialize)]
@@ -315,6 +350,13 @@ async fn remove_member(
         Ok(c) => c,
         Err(_) => return HttpResponse::InternalServerError().finish(),
     };
+
+    if !crate::db::user_exists(&conn, user_id) {
+        return HttpResponse::Found()
+            .cookie(actix_web::cookie::Cookie::build("auth_token", "").path("/").max_age(actix_web::cookie::time::Duration::ZERO).finish())
+            .insert_header((header::LOCATION, "/user/add"))
+            .finish();
+    }
 
     // 2. Verify if the user is the creator of the group
     let creator_id = crate::db::fetch_group_creator(&conn, group_id);
@@ -356,6 +398,13 @@ async fn close_group(
         Err(_) => return HttpResponse::InternalServerError().finish(),
     };
 
+    if !crate::db::user_exists(&conn, user_id) {
+        return HttpResponse::Found()
+            .cookie(actix_web::cookie::Cookie::build("auth_token", "").path("/").max_age(actix_web::cookie::time::Duration::ZERO).finish())
+            .insert_header((header::LOCATION, "/user/add"))
+            .finish();
+    }
+
     // 2. Verify if the user is the creator of the group
     let creator_id = crate::db::fetch_group_creator(&conn, group_id);
     if creator_id != Some(user_id) {
@@ -395,6 +444,13 @@ async fn delete_expense(
         None => return HttpResponse::Unauthorized().finish(),
     };
 
+    if !crate::db::user_exists(&conn, user_id) {
+        return HttpResponse::Found()
+            .cookie(actix_web::cookie::Cookie::build("auth_token", "").path("/").max_age(actix_web::cookie::time::Duration::ZERO).finish())
+            .insert_header((header::LOCATION, "/user/add"))
+            .finish();
+    }
+
     // 2. Verify the user is allowed to delete
     let group_id: Option<Uuid> = conn.query_row(
         "SELECT group_id FROM expenses WHERE id = ?",
@@ -425,7 +481,7 @@ async fn create_expense(
     auth: web::Data<Arc<AuthManager>>,
     path: web::Path<Uuid>,
     req: actix_web::HttpRequest,
-    form: web::Form<CreateExpenseForm>,
+    body: web::Bytes,
 ) -> HttpResponse {
     let group_id = path.into_inner();
     let mut conn = match db.connect() {
@@ -443,16 +499,29 @@ async fn create_expense(
         None => return HttpResponse::Unauthorized().finish(),
     };
 
-    let amount: f64 = match form.amount.parse() {
-        Ok(a) => a,
-        Err(_) => return HttpResponse::BadRequest().body("Invalid amount"),
+    if !crate::db::user_exists(&conn, user_id) {
+        return HttpResponse::Found()
+            .cookie(actix_web::cookie::Cookie::build("auth_token", "").path("/").max_age(actix_web::cookie::time::Duration::ZERO).finish())
+            .insert_header((header::LOCATION, "/user/add"))
+            .finish();
+    }
+
+    // Manually deserialize the form body using serde_urlencoded
+    let form: CreateExpenseForm = match serde_urlencoded::from_bytes(&body) {
+        Ok(f) => f,
+        Err(e) => {
+            println!("Form deserialization error: {}", e);
+            return HttpResponse::BadRequest().body(format!("Form error: {}", e));
+        },
     };
+
+    let amount = form.amount;
 
     // 3. Determine who pays (fetch before starting transaction to avoid borrow conflict)
     let payers = if form.everyone_pays.is_some() {
         crate::db::fetch_group_member_ids(&conn, group_id)
     } else {
-        form.payers.clone()
+        form.payers.iter().filter_map(|p| Uuid::parse_str(p).ok()).collect()
     };
 
     if payers.is_empty() {

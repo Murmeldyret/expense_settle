@@ -16,6 +16,7 @@ pub struct ExpenseRecord {
     pub id: Uuid,
     pub description: String,
     pub amount: f64,
+    pub user_id_source: Uuid,
     pub source_name: String,
     pub created_at: String,
 }
@@ -23,7 +24,7 @@ pub struct ExpenseRecord {
 #[derive(Debug, Clone)]
 pub struct ShareRecord {
     pub expense_id: Uuid,
-    pub user_name: String,
+    pub user_id: Uuid,
     pub amount_covered: f64,
 }
 
@@ -235,7 +236,7 @@ pub fn close_group(conn: &mut Connection, group_id: Uuid) -> Result<(), duckdb::
 
 pub fn fetch_group_expenses(conn: &Connection, group_id: Uuid) -> Vec<ExpenseRecord> {
     let mut stmt = conn
-        .prepare("SELECT e.id, e.description, e.amount, u.name AS source_name, strftime(e.created_at, '%Y-%m-%d %H:%M:%S') AS created_at_str FROM expenses e JOIN users u ON e.user_id_source = u.id WHERE e.group_id = $1 ORDER BY e.created_at DESC")
+        .prepare("SELECT e.id, e.description, e.amount, e.user_id_source, u.name AS source_name, strftime(e.created_at, '%Y-%m-%d %H:%M:%S') AS created_at_str FROM expenses e JOIN users u ON e.user_id_source = u.id WHERE e.group_id = $1 ORDER BY e.created_at DESC")
         .expect("Failed to prepare expenses query");
     let mut rows = stmt
         .query([group_id])
@@ -246,8 +247,9 @@ pub fn fetch_group_expenses(conn: &Connection, group_id: Uuid) -> Vec<ExpenseRec
             id: row.get(0).expect("Failed to get expense id"),
             description: row.get(1).expect("Failed to get expense description"),
             amount: row.get(2).expect("Failed to get expense amount"),
-            source_name: row.get(3).expect("Failed to get expense source name"),
-            created_at: row.get(4).expect("Failed to get expense created_at"),
+            user_id_source: row.get(3).expect("Failed to get expense user_id_source"),
+            source_name: row.get(4).expect("Failed to get expense source name"),
+            created_at: row.get(5).expect("Failed to get expense created_at"),
         });
     }
     expenses
@@ -255,7 +257,7 @@ pub fn fetch_group_expenses(conn: &Connection, group_id: Uuid) -> Vec<ExpenseRec
 
 pub fn fetch_group_shares(conn: &Connection, group_id: Uuid) -> Vec<ShareRecord> {
     let mut stmt = conn
-        .prepare("SELECT es.expense_id, us.name AS user_name, es.amount_covered FROM expense_shares es JOIN users us ON es.user_id = us.id JOIN expenses e ON es.expense_id = e.id WHERE e.group_id = $1")
+        .prepare("SELECT es.expense_id, es.user_id, es.amount_covered FROM expense_shares es JOIN expenses e ON es.expense_id = e.id WHERE e.group_id = $1")
         .expect("Failed to prepare shares query");
     let mut rows = stmt
         .query([group_id])
@@ -264,24 +266,118 @@ pub fn fetch_group_shares(conn: &Connection, group_id: Uuid) -> Vec<ShareRecord>
     while let Some(row) = rows.next().expect("Failed to get next share row") {
         shares.push(ShareRecord {
             expense_id: row.get(0).expect("Failed to get share expense_id"),
-            user_name: row.get(1).expect("Failed to get share user_name"),
+            user_id: row.get(1).expect("Failed to get share user_id"),
             amount_covered: row.get(2).expect("Failed to get share amount_covered"),
         });
     }
     shares
 }
 
-pub fn fetch_user_current_state(conn: &Connection, user_id: Uuid) -> f64 {
+pub fn fetch_group_transactions(conn: &Connection, group_id: Uuid) -> Vec<(Uuid, Uuid, f64)> {
+    let mut stmt = conn
+        .prepare("SELECT user_id_source, user_id_destination, amount FROM transactions WHERE group_id = ?")
+        .expect("Failed to prepare transactions query");
+    let mut rows = stmt
+        .query([group_id])
+        .expect("Failed to execute transactions query");
+    let mut transactions = Vec::new();
+    while let Some(row) = rows.next().expect("Failed to get next transaction row") {
+        transactions.push((
+            row.get(0).expect("Failed to get source id"),
+            row.get(1).expect("Failed to get destination id"),
+            row.get(2).expect("Failed to get amount"),
+        ));
+    }
+    transactions
+}
+
+pub fn fetch_user_current_state(conn: &Connection, group_id: Uuid, user_id: Uuid) -> f64 {
     conn.query_row(
         "SELECT 
-            COALESCE((SELECT SUM(es.amount_covered) FROM expenses e LEFT JOIN expense_shares es ON e.id = es.expense_id WHERE e.user_id_source = ? AND e.user_id_source != es.user_id), 0.0) + 
-            COALESCE((SELECT SUM(amount) FROM transactions WHERE user_id_source = ?), 0.0) - 
+            COALESCE((SELECT SUM(es.amount_covered) FROM expenses e LEFT JOIN expense_shares es ON e.id = es.expense_id WHERE e.group_id = ? AND e.user_id_source = ? AND e.user_id_source != es.user_id), 0.0) + 
+            COALESCE((SELECT SUM(amount) FROM transactions WHERE user_id_source = ? AND group_id = ?), 0.0) - 
             COALESCE((SELECT SUM(es.amount_covered) 
                       FROM expense_shares es 
                       JOIN expenses e ON es.expense_id = e.id 
-                      WHERE es.user_id = ? AND e.user_id_source != ?), 0.0)",
-        [user_id, user_id, user_id, user_id],
+                      WHERE e.group_id = ? AND es.user_id = ? AND e.user_id_source != ?), 0.0) -
+            COALESCE((SELECT SUM(t.amount) FROM transactions t JOIN confirmed_transactions ct ON t.id = ct.transaction_id WHERE t.group_id = ? AND t.user_id_destination = ?), 0.0)",
+        [group_id, user_id, user_id, group_id, group_id, user_id, user_id, group_id, user_id],
         |row| row.get(0),
     )
     .unwrap_or(0.0)
+}
+
+#[derive(Debug, Clone)]
+pub struct UserBankInfo {
+    pub name: String,
+    pub reg_number: String,
+    pub account_number: String,
+    pub phone_number: Option<String>,
+}
+
+pub fn fetch_user_bank_info(conn: &Connection, user_id: Uuid) -> Option<UserBankInfo> {
+    conn.query_row(
+        "SELECT name, reg_number, account_number, phone_number FROM users WHERE id = ?",
+        [user_id],
+        |row| {
+            Ok(UserBankInfo {
+                name: row.get(0)?,
+                reg_number: row.get(1)?,
+                account_number: row.get(2)?,
+                phone_number: row.get(3)?,
+            })
+        },
+    )
+    .ok()
+}
+
+pub fn add_unconfirmed_payment(conn: &mut Connection, group_id: Uuid, src_id: Uuid, dst_id: Uuid, amount: f64) {
+    let tx = conn.transaction().expect("Failed to start transaction");
+
+    let _transaction_id: Uuid = tx.query_row(
+        "INSERT INTO transactions (group_id, user_id_source, user_id_destination, amount) VALUES (?, ?, ?, ?) RETURNING id",
+        (group_id, src_id, dst_id, amount),
+        |row| row.get(0),
+    ).expect("Failed to create transaction");
+
+    tx.commit().expect("Failed to commit payment");
+}
+
+pub fn confirm_transaction(conn: &mut Connection, transaction_id: Uuid) {
+    conn.execute(
+        "INSERT INTO confirmed_transactions (transaction_id) VALUES (?)",
+        [transaction_id],
+    ).expect("Failed to confirm transaction");
+}
+
+pub fn decline_transaction(conn: &mut Connection, transaction_id: Uuid) {
+    conn.execute("DELETE FROM transactions WHERE id = ?", [transaction_id])
+        .expect("Failed to decline transaction");
+}
+
+pub fn fetch_unconfirmed_transactions(conn: &Connection, group_id: Uuid, user_id: Uuid) -> Vec<(Uuid, Uuid, f64)> {
+    let mut stmt = conn
+        .prepare("SELECT t.id, t.user_id_source, t.amount FROM transactions t WHERE t.group_id = ? AND t.user_id_destination = ? AND t.id NOT IN (SELECT transaction_id FROM confirmed_transactions)")
+        .expect("Failed to prepare unconfirmed transactions query");
+    let mut rows = stmt
+        .query([group_id, user_id])
+        .expect("Failed to execute unconfirmed transactions query");
+    let mut transactions = Vec::new();
+    while let Some(row) = rows.next().expect("Failed to get next transaction row") {
+        transactions.push((
+            row.get(0).expect("Failed to get transaction id"),
+            row.get(1).expect("Failed to get source id"),
+            row.get(2).expect("Failed to get amount"),
+        ));
+    }
+    transactions
+}
+
+pub fn user_exists(conn: &Connection, user_id: Uuid) -> bool {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM users WHERE id = ?)",
+        [user_id],
+        |row| row.get(0),
+    )
+    .unwrap_or(false)
 }

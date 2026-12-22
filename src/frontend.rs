@@ -12,6 +12,10 @@ use maud::{DOCTYPE, html};
 use r2d2::ManageConnection;
 use uuid::Uuid;
 
+use crate::calculation_alg::CalState;
+
+mod templates;
+
 pub fn setup_endpoints<T>(app: App<T>) -> App<T>
 where
     T: ServiceFactory<ServiceRequest, Config = (), Error = Error, InitError = ()>,
@@ -24,6 +28,11 @@ where
         .service(settings)
         .service(expense_new)
         .service(user_add)
+        .service(settle)
+        .service(pay)
+        .service(create_transaction)
+        .service(confirm_transaction)
+        .service(decline_transaction)
 }
 
 #[get("/")]
@@ -106,22 +115,41 @@ async fn group(
         }
     };
 
+    if !crate::db::user_exists(&conn, user_id) {
+        return HttpResponse::Found()
+            .cookie(
+                actix_web::cookie::Cookie::build("auth_token", "")
+                    .path("/")
+                    .max_age(actix_web::cookie::time::Duration::ZERO)
+                    .finish(),
+            )
+            .insert_header((header::LOCATION, "/user/add"))
+            .finish();
+    }
+
     if !crate::db::is_group_member(&conn, uuid, user_id) {
         return HttpResponse::Forbidden().body("You are not a member of this group");
     }
 
     let group_name = crate::db::fetch_group_name(&conn, uuid);
     let invite_enabled = crate::db::fetch_invite_status(&conn, uuid);
+    let members = crate::db::fetch_group_member_identities(&conn, uuid);
     let expenses = crate::db::fetch_group_expenses(&conn, uuid);
     let shares = crate::db::fetch_group_shares(&conn, uuid);
-    let user_state = crate::db::fetch_user_current_state(&conn, user_id);
+    let user_state = crate::db::fetch_user_current_state(&conn, uuid, user_id);
+    let unconfirmed_txs = crate::db::fetch_unconfirmed_transactions(&conn, uuid, user_id);
 
+    let mut member_map: HashMap<Uuid, String> = members.iter().cloned().collect();
     let mut shares_map: HashMap<Uuid, Vec<(String, f64)>> = HashMap::new();
     for share in &shares {
+        let name = member_map
+            .get(&share.user_id)
+            .cloned()
+            .unwrap_or_else(|| "Unknown".to_string());
         shares_map
             .entry(share.expense_id)
             .or_insert_with(Vec::new)
-            .push((share.user_name.clone(), share.amount_covered));
+            .push((name, share.amount_covered));
     }
 
     let expenses_with_shares: Vec<crate::db::ExpenseWithShares> = expenses
@@ -138,6 +166,8 @@ async fn group(
 
     let header = templates::header(&format!("Group: {}", group_name));
     let user_state_markup = templates::user_state(user_state);
+    let unconfirmed_markup =
+        templates::unconfirmed_transactions_list(&unconfirmed_txs, &member_map, uuid);
     let expense_list = templates::expense_list(uuid, &expenses_with_shares);
 
     let domain = req
@@ -155,12 +185,16 @@ async fn group(
             body {
                 div.container {
                     (user_state_markup)
+                    (unconfirmed_markup)
                     (expense_list)
                 }
                 footer {
                     div.container {
                         @if invite_enabled {
                             (join_link)
+                            hr;
+                        } @else if user_state < 0.0 {
+                            a href=(format!("/group/{}/settle", uuid)) class="btn" { "Settle Expenses" }
                             hr;
                         }
                         (settings_link)
@@ -171,6 +205,116 @@ async fn group(
     };
 
     HttpResponse::Ok().body(full_markup)
+}
+
+#[get("/group/{uuid}/settle")]
+async fn settle(
+    _db: web::Data<Arc<DuckdbConnectionManager>>,
+    auth_manager: web::Data<Arc<crate::auth::AuthManager>>,
+    path: web::Path<Uuid>,
+    req: HttpRequest,
+) -> impl Responder {
+    let group_id = path.into_inner();
+
+    let auth_token = match req.cookie("auth_token") {
+        Some(cookie) => cookie.value().to_string(),
+        None => {
+            return HttpResponse::Found()
+                .insert_header((header::LOCATION, "/user/add"))
+                .finish();
+        }
+    };
+
+    let user_id = match auth_manager.decrypt_uuid(&auth_token) {
+        Ok(id) => id,
+        Err(_) => {
+            return HttpResponse::Found()
+                .insert_header((header::LOCATION, "/user/add"))
+                .finish();
+        }
+    };
+
+    let pool = _db.clone();
+    let conn = match pool.connect() {
+        Ok(c) => c,
+        Err(_) => return HttpResponse::InternalServerError().body("DB error"),
+    };
+
+    if !crate::db::user_exists(&conn, user_id) {
+        return HttpResponse::Found()
+            .cookie(
+                actix_web::cookie::Cookie::build("auth_token", "")
+                    .path("/")
+                    .max_age(actix_web::cookie::time::Duration::ZERO)
+                    .finish(),
+            )
+            .insert_header((header::LOCATION, "/user/add"))
+            .finish();
+    }
+
+    if !crate::db::is_group_member(&conn, group_id, user_id) {
+        return HttpResponse::Forbidden().body("Not a member");
+    }
+
+    let members = crate::db::fetch_group_member_identities(&conn, group_id);
+
+    let mut cal_state = CalState::new();
+    let mut member_map = HashMap::new();
+    for (id, _) in &members {
+        let idx = cal_state.add_person(*id);
+        member_map.insert(*id, idx);
+    }
+
+    let expenses = crate::db::fetch_group_expenses(&conn, group_id);
+    let shares = crate::db::fetch_group_shares(&conn, group_id);
+    let transactions = crate::db::fetch_group_transactions(&conn, group_id);
+
+    for exp in &expenses {
+        if let Some(&payer_idx) = member_map.get(&exp.user_id_source) {
+            for share in shares.iter().filter(|s| s.expense_id == exp.id) {
+                if let Some(&share_user_idx) = member_map.get(&share.user_id) {
+                    cal_state.add_expense(
+                        payer_idx,
+                        share_user_idx,
+                        (share.amount_covered * 100.0).round() as i32,
+                    );
+                }
+            }
+        }
+    }
+
+    for (src, dst, amount) in transactions {
+        if let (Some(&src_idx), Some(&dst_idx)) = (member_map.get(&src), member_map.get(&dst)) {
+            cal_state.add_transaction(src_idx, dst_idx, (amount * 100.0).round() as i32);
+        }
+    }
+
+    let optimal_trans = crate::calculation_alg::calc_expense(&mut cal_state);
+
+    let mut debts = Vec::new();
+    for t in optimal_trans {
+        if t.src_uuid == user_id {
+            let dst_name = members
+                .iter()
+                .find(|(id, _)| *id == t.dst_uuid)
+                .map(|(_, name)| name.clone())
+                .unwrap_or_else(|| "Unknown".to_string());
+
+            debts.push((dst_name, t.dst_uuid, t.amount as f64 / 100.0));
+        }
+    }
+
+    let group_name = crate::db::fetch_group_name(&conn, group_id);
+    let header = templates::header(&format!("Settle Expenses: {}", group_name));
+    let settle_page = templates::settle_page(&debts, group_id);
+
+    HttpResponse::Ok().body(html! {
+        (DOCTYPE)
+        html {
+            head { (header) }
+            body { (settle_page) }
+        }
+    })
 }
 
 #[get("/group/{uuid}/join")]
@@ -208,6 +352,18 @@ async fn join_group(
         Ok(c) => c,
         Err(_) => return HttpResponse::InternalServerError().body("DB error"),
     };
+
+    if !crate::db::user_exists(&conn, user_id) {
+        return HttpResponse::Found()
+            .cookie(
+                actix_web::cookie::Cookie::build("auth_token", "")
+                    .path("/")
+                    .max_age(actix_web::cookie::time::Duration::ZERO)
+                    .finish(),
+            )
+            .insert_header((header::LOCATION, "/user/add"))
+            .finish();
+    }
 
     if crate::db::is_group_member(&conn, group_id, user_id) {
         return HttpResponse::Found()
@@ -273,6 +429,18 @@ async fn settings(
                 .body("Failed to connect to database for settings page");
         }
     };
+
+    if !crate::db::user_exists(&conn, user_id) {
+        return HttpResponse::Found()
+            .cookie(
+                actix_web::cookie::Cookie::build("auth_token", "")
+                    .path("/")
+                    .max_age(actix_web::cookie::time::Duration::ZERO)
+                    .finish(),
+            )
+            .insert_header((header::LOCATION, "/user/add"))
+            .finish();
+    }
 
     if !crate::db::is_group_member(&conn, uuid, user_id) {
         return HttpResponse::Forbidden().body("You are not a member of this group");
@@ -357,6 +525,18 @@ async fn expense_new(
         Err(_) => return HttpResponse::InternalServerError().body("DB error"),
     };
 
+    if !crate::db::user_exists(&conn, user_id) {
+        return HttpResponse::Found()
+            .cookie(
+                actix_web::cookie::Cookie::build("auth_token", "")
+                    .path("/")
+                    .max_age(actix_web::cookie::time::Duration::ZERO)
+                    .finish(),
+            )
+            .insert_header((header::LOCATION, "/user/add"))
+            .finish();
+    }
+
     if !crate::db::is_group_member(&conn, uuid, user_id) {
         return HttpResponse::Forbidden().body("Not a member");
     }
@@ -389,241 +569,224 @@ async fn user_add(query: web::Query<std::collections::HashMap<String, String>>) 
     HttpResponse::Ok().body(full_markup)
 }
 
-mod templates {
-    use crate::db::ExpenseWithShares;
-    use maud::{Markup, html};
-    use uuid::Uuid;
+#[get("/group/{uuid}/settle/pay")]
+async fn pay(
+    _db: web::Data<Arc<DuckdbConnectionManager>>,
+    auth_manager: web::Data<Arc<crate::auth::AuthManager>>,
+    path: web::Path<Uuid>,
+    req: HttpRequest,
+    query: web::Query<std::collections::HashMap<String, String>>,
+) -> impl Responder {
+    let group_id = path.into_inner();
 
-    pub fn user_state(state: f64) -> Markup {
-        let color = if state < 0.0 {
-            "red"
-        } else if state > 0.0 {
-            "green"
-        } else {
-            "black"
-        };
-        let text = if state < 0.0 {
-            "You owe: "
-        } else if state > 0.0 {
-            "You are owed: "
-        } else {
-            "Your balance is: "
-        };
-
-        html! {
-            div.user-state-banner {
-                p {
-                    strong { (text) }
-                    span style=(format!("color: {}; font-weight: bold;", color)) { (format!("{:.2}", state.abs())) " kr." }
-                }
-            }
+    let auth_token = match req.cookie("auth_token") {
+        Some(cookie) => cookie.value().to_string(),
+        None => {
+            return HttpResponse::Found()
+                .insert_header((header::LOCATION, "/user/add"))
+                .finish();
         }
-    }
+    };
 
-    pub fn header(title: &str) -> Markup {
-        html! {
-            meta charset="UTF-8";
-            meta name="viewport" content="width=device-width, initial-scale=1.0";
-            title { (title) }
-            link rel="stylesheet" type="text/css" href="/style.css";
-            script src="/script.js" defer {};
+    let user_id = match auth_manager.decrypt_uuid(&auth_token) {
+        Ok(id) => id,
+        Err(_) => {
+            return HttpResponse::Found()
+                .insert_header((header::LOCATION, "/user/add"))
+                .finish();
         }
-    }
+    };
 
-    pub fn new_group_form() -> Markup {
-        html! {
-            div.container {
-                h1 { "Create New Group" }
-                form action="/api/group/new" method="post" {
-                    label for="group_name" { "Group Name" }
-                    input id="group_name"
-                        name="group_name"
-                        required
-                        placeholder="Enter group name (e.g., Julefrokost)"
-                        type="text";
-                    button type="submit" { "Create Group" }
-                }
-            }
+    let pool = _db.clone();
+    let conn = match pool.connect() {
+        Ok(c) => c,
+        Err(_) => return HttpResponse::InternalServerError().body("DB error"),
+    };
+
+    let to_user_id = match query.get("to").and_then(|id| Uuid::parse_str(id).ok()) {
+        Some(id) => id,
+        None => return HttpResponse::BadRequest().body("Missing or invalid 'to' parameter"),
+    };
+
+    let amount: f64 = match query.get("amount").and_then(|a| a.parse().ok()) {
+        Some(a) => a,
+        None => return HttpResponse::BadRequest().body("Missing or invalid 'amount' parameter"),
+    };
+
+    let comment = query
+        .get("comment")
+        .cloned()
+        .unwrap_or_else(|| "Payment".to_string());
+
+    let receiver_info = match crate::db::fetch_user_bank_info(&conn, to_user_id) {
+        Some(info) => info,
+        None => return HttpResponse::NotFound().body("Receiver not found"),
+    };
+
+    let group_name = crate::db::fetch_group_name(&conn, group_id);
+    let header = templates::header("Payment Details");
+    let page = templates::pay_page(
+        group_name,
+        receiver_info,
+        amount,
+        comment,
+        user_id,
+        to_user_id,
+        group_id,
+    );
+
+    HttpResponse::Ok().body(html! {
+        (DOCTYPE)
+        html {
+            head { (header) }
+            body { (page) }
         }
+    })
+}
+
+#[post("/api/transaction/create")]
+async fn create_transaction(
+    _db: web::Data<Arc<DuckdbConnectionManager>>,
+    auth_manager: web::Data<Arc<crate::auth::AuthManager>>,
+    req: HttpRequest,
+    form: web::Form<std::collections::HashMap<String, String>>,
+) -> impl Responder {
+    let auth_token = match req.cookie("auth_token") {
+        Some(cookie) => cookie.value().to_string(),
+        None => return HttpResponse::Unauthorized().finish(),
+    };
+
+    let user_id = match auth_manager.decrypt_uuid(&auth_token) {
+        Ok(id) => id,
+        Err(_) => return HttpResponse::Unauthorized().finish(),
+    };
+
+    let group_id = match form.get("group_id").and_then(|id| Uuid::parse_str(id).ok()) {
+        Some(id) => id,
+        None => return HttpResponse::BadRequest().body("Invalid group_id"),
+    };
+
+    let dst_id = match form.get("dst_id").and_then(|id| Uuid::parse_str(id).ok()) {
+        Some(id) => id,
+        None => return HttpResponse::BadRequest().body("Invalid dst_id"),
+    };
+
+    let amount: f64 = match form.get("amount").and_then(|a| a.parse().ok()) {
+        Some(a) => a,
+        None => return HttpResponse::BadRequest().body("Invalid amount"),
+    };
+
+    let pool = _db.clone();
+    let mut conn = match pool.connect() {
+        Ok(c) => c,
+        Err(_) => return HttpResponse::InternalServerError().body("DB error"),
+    };
+
+    crate::db::add_unconfirmed_payment(&mut conn, group_id, user_id, dst_id, amount);
+
+    HttpResponse::Found()
+        .insert_header((header::LOCATION, format!("/group/{}/settle", group_id)))
+        .finish()
+}
+
+#[get("/api/transaction/confirm/{id}")]
+async fn confirm_transaction(
+    _db: web::Data<Arc<DuckdbConnectionManager>>,
+    auth_manager: web::Data<Arc<crate::auth::AuthManager>>,
+    path: web::Path<Uuid>,
+    req: HttpRequest,
+) -> impl Responder {
+    let transaction_id = path.into_inner();
+
+    let auth_token = match req.cookie("auth_token") {
+        Some(cookie) => cookie.value().to_string(),
+        None => return HttpResponse::Unauthorized().finish(),
+    };
+
+    let user_id = match auth_manager.decrypt_uuid(&auth_token) {
+        Ok(id) => id,
+        Err(_) => return HttpResponse::Unauthorized().finish(),
+    };
+
+    let pool = _db.clone();
+    let mut conn = match pool.connect() {
+        Ok(c) => c,
+        Err(_) => return HttpResponse::InternalServerError().body("DB error"),
+    };
+
+    // Verify that the user is the destination of this transaction and get group_id
+    let transaction_data: Option<(Uuid, Uuid)> = conn
+        .query_row(
+            "SELECT group_id, user_id_destination FROM transactions WHERE id = ?",
+            [transaction_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .ok();
+
+    let (group_id, dst_id) = match transaction_data {
+        Some(data) => data,
+        None => return HttpResponse::NotFound().body("Transaction not found"),
+    };
+
+    if dst_id != user_id {
+        return HttpResponse::Forbidden().body("You cannot confirm this transaction");
     }
 
-    pub fn user_add_form(next: String) -> Markup {
-        let action = if next.is_empty() {
-            "/api/user/create".to_string()
-        } else {
-            format!("/api/user/create?next={}", next)
-        };
-        html! {
-            div.container {
-                h1 { "Create Your User" }
-                form action=(action) method="post" {
-                    label for="name" { "Name" }
-                    input id="name" name="name" required type="text";
-                    label for="reg_number" { "Registration Number" }
-                    input id="reg_number" name="reg_number" required type="text";
-                    label for="account_number" { "Account Number" }
-                    input id="account_number" name="account_number" required type="text";
-                    label for="phone_number" { "Mobile Number (Optional)" }
-                    input id="phone_number" name="phone_number" type="text";
-                    button type="submit" { "Create User" }
-                }
-            }
-        }
+    crate::db::confirm_transaction(&mut conn, transaction_id);
+
+    HttpResponse::Found()
+        .insert_header((header::LOCATION, format!("/group/{}", group_id)))
+        .finish()
+}
+
+#[get("/api/transaction/decline/{id}")]
+async fn decline_transaction(
+    _db: web::Data<Arc<DuckdbConnectionManager>>,
+    auth_manager: web::Data<Arc<crate::auth::AuthManager>>,
+    path: web::Path<Uuid>,
+    req: HttpRequest,
+) -> impl Responder {
+    let transaction_id = path.into_inner();
+
+    let auth_token = match req.cookie("auth_token") {
+        Some(cookie) => cookie.value().to_string(),
+        None => return HttpResponse::Unauthorized().finish(),
+    };
+
+    let user_id = match auth_manager.decrypt_uuid(&auth_token) {
+        Ok(id) => id,
+        Err(_) => return HttpResponse::Unauthorized().finish(),
+    };
+
+    let pool = _db.clone();
+    let mut conn = match pool.connect() {
+        Ok(c) => c,
+        Err(_) => return HttpResponse::InternalServerError().body("DB error"),
+    };
+
+    // Verify that the user is the destination of this transaction and get group_id
+    let transaction_data: Option<(Uuid, Uuid)> = conn
+        .query_row(
+            "SELECT group_id, user_id_destination FROM transactions WHERE id = ?",
+            [transaction_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .ok();
+
+    let (group_id, dst_id) = match transaction_data {
+        Some(data) => data,
+        None => return HttpResponse::NotFound().body("Transaction not found"),
+    };
+
+    if dst_id != user_id {
+        return HttpResponse::Forbidden().body("You cannot decline this transaction");
     }
 
-    pub fn expense_new_form(group_uuid: Uuid, members: Vec<(Uuid, String)>) -> Markup {
-        html! {
-            div.container {
-                h1 { "Add New Expense" }
-                form id="expense-form" action=(format!("/api/expense/{}/create", group_uuid)) method="post" {
-                    label for="description" { "Description" }
-                    input id="description" name="description" required type="text";
+    crate::db::decline_transaction(&mut conn, transaction_id);
 
-                    label for="amount" { "Amount" }
-                    input id="amount" name="amount" required type="text";
-
-                    div.switch-container {
-                        label class="switch" {
-                            input id="everyone_pays" type="checkbox" name="everyone_pays" checked onchange="toggleMembers(this)";
-                            span.slider { }
-                            " Everyone pays"
-                        }
-                    }
-
-                    div.members_list style="display: none;" {
-                        h2 { "Who should pay?" }
-                        select id="payers_select" name="payers" multiple disabled {
-                            @for (id, name) in members {
-                                option value=(id.to_string()) { (name) }
-                            }
-                        }
-                        p.hint { "Hold Ctrl/Cmd to select multiple" }
-                    }
-
-                    button type="submit" { "Create Expense" }
-                }
-            }
-        }
-    }
-
-    pub fn expense_list(group_uuid: Uuid, expenses: &[ExpenseWithShares]) -> Markup {
-        let list = if expenses.is_empty() {
-            html! {
-                p { "No expenses have been added yet. Be the first to contribute!" }
-            }
-        } else {
-            html! {
-                h2 { "Expenses" }
-                ul.expense-list {
-                    @for e in expenses {
-                        li.expense-item {
-                            div.expense-top {
-                                span.description { (e.description) }
-                                span.amount { (format!("{:.2}", e.amount)) " kr." }
-                                button.btn-delete onclick=(format!("deleteExpense('{}')", e.id)) { "✕" }
-                            }
-                            div.expense-bottom {
-                                span.user { "Paid by: " (e.source_name) }
-                            }
-                        }
-                    }
-                }
-            }
-        };
-
-        let add_expense_href = format!("/group/{}/expense/new", group_uuid);
-        html! {
-            div.container {
-                (list)
-                hr;
-                a href=(add_expense_href) class="btn" { "Add New Expense" }
-            }
-        }
-    }
-
-    pub fn list_group_members(group_members: impl Iterator<Item = (String, Uuid)>) -> Markup {
-        html! { @for mem in group_members {
-            p { (mem.0) }
-        }}
-    }
-
-    pub fn member_list(
-        members: &[(Uuid, String)],
-        current_user_id: Uuid,
-        creator_id: Option<Uuid>,
-        group_uuid: Uuid,
-    ) -> Markup {
-        html! {
-            div.members-section {
-                h2 { "Group Members" }
-                ul {
-                    @for (id, name) in members {
-                        li {
-                            div style="display: flex; justify-content: space-between; align-items: center;" {
-                                strong { (name) }
-                                @if creator_id == Some(current_user_id) && *id != current_user_id {
-                                    form action=(format!("/api/group/{}/member/remove", group_uuid)) method="post" style="display: inline;" {
-                                        input type="hidden" name="user_id" value=(id.to_string());
-                                        button type="submit" class="btn-delete" { "✕" }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    pub fn invite_toggle(enabled: bool) -> Markup {
-        html! {
-            label class="switch" {
-                @if enabled {
-                    input type="checkbox" name="enabled" checked;
-                } @else {
-                    input type="checkbox" name="enabled";
-                }
-                span.slider { }
-                " Enable Group Invitations"
-            }
-        }
-    }
-
-    pub fn join_link(full_url: String) -> Markup {
-        html! {
-            div.join-section {
-                label { "Join Link: " }
-                input type="text" value=(full_url) readonly style="width: 100%;";
-            }
-        }
-    }
-
-    pub fn join_page(group_name: String, creator_name: String, group_uuid: Uuid) -> Markup {
-        html! {
-            div.container {
-                h1 { "Join Group" }
-                p { "You are about to join " strong { (group_name) } "." }
-                p { "Created by: " strong { (creator_name) } }
-                form action=(format!("/api/group/{}/join", group_uuid)) method="post" {
-                    button type="submit" { "Join" }
-                }
-            }
-        }
-    }
-
-    pub fn settings_link(group_uuid: Uuid) -> Markup {
-        let href = format!("/group/{}/settings", group_uuid);
-        html! {
-            a href=(href) class="btn" { "Group Settings" }
-        }
-    }
-
-    pub fn back_link(group_uuid: Uuid) -> Markup {
-        let href = format!("/group/{}", group_uuid);
-        html! {
-            a href=(href) class="btn" { "Back to Group" }
-        }
-    }
+    HttpResponse::Found()
+        .insert_header((header::LOCATION, format!("/group/{}", group_id)))
+        .finish()
 }
 
 #[cfg(test)]

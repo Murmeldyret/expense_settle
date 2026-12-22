@@ -36,6 +36,11 @@ CREATE TABLE IF NOT EXISTS transactions (
   created_at TIMESTAMP NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS confirmed_transactions (
+  transaction_id UUID PRIMARY KEY REFERENCES transactions(id),
+  confirmed_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
 -- NEW: Expenses table - tracks a single expense event in a group
 -- The user_id_source identifies who initiated/reported the expense
 CREATE TABLE IF NOT EXISTS expenses (

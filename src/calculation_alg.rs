@@ -1,3 +1,5 @@
+use uuid::Uuid;
+
 #[derive(Debug)]
 pub struct Relations {
     pub src: usize,
@@ -9,23 +11,23 @@ type Amount = i32;
 
 #[derive(Debug)]
 pub struct People {
-    pub name: Vec<String>,
-    pub state: Vec<Amount>,
+    pub id: Vec<Uuid>,
+    state: Vec<Amount>,
 }
 
 impl People {
     pub fn new() -> Self {
         Self {
-            name: Vec::new(),
+            id: Vec::new(),
             state: Vec::new(),
         }
     }
 
-    pub fn add_person(&mut self, name: impl Into<String>) -> usize {
-        let id = self.name.len();
-        self.name.push(name.into());
+    pub fn add_person(&mut self, id: Uuid) -> usize {
+        let index = self.id.len();
+        self.id.push(id);
         self.state.push(0);
-        id
+        index
     }
 }
 
@@ -43,12 +45,12 @@ impl CalState {
         }
     }
 
-    pub fn add_person(&mut self, name: impl Into<String>) -> usize {
-        self.people.add_person(name)
+    pub fn add_person(&mut self, id: Uuid) -> usize {
+        self.people.add_person(id)
     }
 
-    pub fn add_transaction(&mut self, src: usize, dst: usize, amount: Amount) {
-        if src >= self.people.name.len() || dst >= self.people.name.len() {
+    pub fn add_expense(&mut self, src: usize, dst: usize, amount: Amount) {
+        if src >= self.people.id.len() || dst >= self.people.id.len() {
             return;
         }
 
@@ -64,10 +66,19 @@ impl CalState {
         self.people.state[src] += amount;
         self.people.state[dst] -= amount;
     }
+
+    pub fn add_transaction(&mut self, src: usize, dst: usize, amount: Amount) {
+        if src >= self.people.id.len() || dst >= self.people.id.len() {
+            return;
+        }
+
+        self.people.state[src] += amount;
+        self.people.state[dst] -= amount;
+    }
 }
 
-fn calc_expense(state: &mut CalState) -> Vec<Transactions> {
-    let mut trans: Vec<Transactions> = Vec::with_capacity(state.people.name.len());
+pub fn calc_expense(state: &mut CalState) -> Vec<Transactions> {
+    let mut trans: Vec<Transactions> = Vec::with_capacity(state.people.id.len());
     state.rel.sort_by(|a, b| a.freq.cmp(&b.freq).reverse());
 
     for relation in &state.rel {
@@ -81,11 +92,11 @@ fn calc_expense(state: &mut CalState) -> Vec<Transactions> {
 
         let trans_amount = src_amount.min(dst_amount.abs());
         trans.push(Transactions {
-            src: src_id,
-            dst: dst_id,
+            src: dst_id,
+            dst: src_id,
             amount: trans_amount as u32,
-            src_name: state.people.name[src_id].clone(),
-            dst_name: state.people.name[dst_id].clone(),
+            src_uuid: state.people.id[dst_id],
+            dst_uuid: state.people.id[src_id],
         });
 
         state.people.state[src_id] -= trans_amount;
@@ -116,18 +127,18 @@ fn calc_expense(state: &mut CalState) -> Vec<Transactions> {
 
         match trans
             .iter()
-            .position(|x| x.src == max_id && x.dst == min_id)
+            .position(|x| x.dst == max_id && x.src == min_id)
         {
             Some(p) => {
                 trans[p].amount += transfer as u32;
             }
             None => {
                 trans.push(Transactions {
-                    src: max_id,
-                    dst: min_id,
+                    src: min_id,
+                    dst: max_id,
                     amount: transfer as u32,
-                    src_name: state.people.name[max_id].clone(),
-                    dst_name: state.people.name[min_id].clone(),
+                    src_uuid: state.people.id[min_id],
+                    dst_uuid: state.people.id[max_id],
                 });
             }
         }
@@ -139,10 +150,28 @@ fn calc_expense(state: &mut CalState) -> Vec<Transactions> {
 }
 
 #[derive(Debug)]
-struct Transactions {
-    src: usize,
-    src_name: String,
-    dst: usize,
-    dst_name: String,
-    amount: u32,
+pub struct Transactions {
+    pub src: usize,
+    pub src_uuid: Uuid,
+    pub dst: usize,
+    pub dst_uuid: Uuid,
+    pub amount: u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_cal() {
+        let mut state = CalState::new();
+        let a = state.add_person(Uuid::new_v4());
+        let b = state.add_person(Uuid::new_v4());
+
+        state.add_expense(a, b, 100);
+        state.add_transaction(b, a, 100);
+
+        let opt = calc_expense(&mut state);
+        assert_eq!(opt.len(), 0);
+    }
 }
