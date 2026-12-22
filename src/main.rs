@@ -1,5 +1,6 @@
 use std::sync::Arc;
 use std::env;
+use sha2::{Sha256, Digest};
 
 use actix_web::{App, HttpServer, web};
 use duckdb::Connection;
@@ -32,13 +33,20 @@ async fn main() -> std::io::Result<()> {
     migration(&mut conn);
 
     let auth_key_str = env::var("AUTH_SECRET").expect("AUTH_SECRET environment variable must be set");
-    let auth_key = auth_key_str.as_bytes().to_vec().try_into().expect("AUTH_SECRET must be 32 bytes long");
+    let mut hasher = Sha256::new();
+    hasher.update(auth_key_str.as_bytes());
+    let hash_result = hasher.finalize();
+    let mut auth_key = [0u8; 32];
+    auth_key.copy_from_slice(&hash_result);
 
     let auth_manager = std::sync::Arc::new(auth::AuthManager::new(auth_key));
 
-    let host = "127.0.0.1";
-    let port = 8080;
-    println!("Server running at http://localhost:{}", port);
+    let host = env::var("APP_HOST").unwrap_or_else(|_| "0.0.0.0".to_string());
+    let port = env::var("APP_PORT")
+        .unwrap_or_else(|_| "8080".to_string())
+        .parse::<u16>()
+        .expect("APP_PORT must be a valid port number");
+    println!("Server running at http://{}:{}", host, port);
 
     HttpServer::new(move || {
         let app = App::new()

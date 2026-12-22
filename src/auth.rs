@@ -1,11 +1,11 @@
 use aes_gcm::{
-    aead::{Aead, KeyInit},
     Aes256Gcm, Nonce,
+    aead::{Aead, KeyInit},
 };
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-use rand::{RngCore, thread_rng};
-use uuid::Uuid;
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use rand;
 use time::Duration;
+use uuid::Uuid;
 
 pub const AUTH_COOKIE_MAX_AGE: Duration = Duration::seconds(90 * 24 * 60 * 60);
 
@@ -36,10 +36,13 @@ impl AuthManager {
     /// Encrypts a UUID and returns a base64 encoded string.
     /// The format is: base64(nonce + ciphertext)
     pub fn encrypt_uuid(&self, uuid: Uuid) -> Result<String, AuthError> {
-        let cipher = Aes256Gcm::new_from_slice(&self.key).map_err(|_| AuthError::EncryptionError)?;
-        
+        let cipher =
+            Aes256Gcm::new_from_slice(&self.key).map_err(|_| AuthError::EncryptionError)?;
+
         let mut nonce_bytes = [0u8; 12];
-        thread_rng().fill_bytes(&mut nonce_bytes);
+        let mut thread_rng = rand::rng();
+        thread_rng.reseed().unwrap();
+        rand::fill(&mut nonce_bytes);
         let nonce = Nonce::from_slice(&nonce_bytes);
 
         let uuid_bytes = uuid.as_bytes();
@@ -66,9 +69,10 @@ impl AuthManager {
 
         let (nonce_bytes, ciphertext) = combined.split_at(12);
         let nonce = Nonce::from_slice(nonce_bytes);
-        
-        let cipher = Aes256Gcm::new_from_slice(&self.key).map_err(|_| AuthError::EncryptionError)?;
-        
+
+        let cipher =
+            Aes256Gcm::new_from_slice(&self.key).map_err(|_| AuthError::EncryptionError)?;
+
         let decrypted_bytes = cipher
             .decrypt(nonce, ciphertext)
             .map_err(|_| AuthError::DecryptionError)?;
