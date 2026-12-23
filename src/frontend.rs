@@ -144,7 +144,7 @@ async fn group(
     let user_state = crate::db::fetch_user_current_state(&conn, uuid, user_id);
     let unconfirmed_txs = crate::db::fetch_unconfirmed_transactions(&conn, uuid, user_id);
 
-    let mut member_map: HashMap<Uuid, String> = members.iter().cloned().collect();
+    let member_map: HashMap<Uuid, String> = members.iter().cloned().collect();
     let mut shares_map: HashMap<Uuid, Vec<(String, f64)>> = HashMap::new();
     for share in &shares {
         let name = member_map
@@ -621,7 +621,10 @@ async fn user_edit(
         None => return HttpResponse::NotFound().body("User not found"),
     };
 
-    let next = query.get("next").cloned().unwrap_or_else(|| "/".to_string());
+    let next = query
+        .get("next")
+        .cloned()
+        .unwrap_or_else(|| "/".to_string());
     let header = templates::header("Edit Profile");
     let form = templates::user_edit_form_with_next(user_info, next);
 
@@ -677,7 +680,10 @@ async fn user_update(
         },
     );
 
-    let next = query.get("next").cloned().unwrap_or_else(|| "/".to_string());
+    let next = query
+        .get("next")
+        .cloned()
+        .unwrap_or_else(|| "/".to_string());
 
     HttpResponse::Found()
         .insert_header((header::LOCATION, next))
