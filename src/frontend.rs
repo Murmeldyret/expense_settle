@@ -180,7 +180,7 @@ async fn group(
         .get("Host")
         .and_then(|h| h.to_str().ok())
         .unwrap_or("localhost");
-    let join_link = templates::join_link(format!("http://{}/group/{}/join", domain, uuid));
+    let join_link = templates::join_link(format!("https://{}/group/{}/join", domain, uuid));
     let settings_link = templates::settings_link(uuid);
 
     let full_markup = html! {
