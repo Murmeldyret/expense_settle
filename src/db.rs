@@ -39,6 +39,7 @@ pub struct ExpenseWithShares {
 }
 
 pub fn is_group_member(conn: &Connection, group_id: Uuid, user_id: Uuid) -> bool {
+    log::debug!("Checking if user {} is member of group {}", user_id, group_id);
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM group_members WHERE group_id = ? AND user_id = ?)",
         [group_id, user_id],
@@ -48,6 +49,7 @@ pub fn is_group_member(conn: &Connection, group_id: Uuid, user_id: Uuid) -> bool
 }
 
 pub fn create_group(conn: &Connection, name: String, creator_id: Uuid) -> Uuid {
+    log::debug!("Creating group '{}' by user {}", name, creator_id);
     conn.query_row(
         "INSERT INTO groups (name, creator_id) VALUES (?, ?) RETURNING id;",
         (name, creator_id),
@@ -57,6 +59,7 @@ pub fn create_group(conn: &Connection, name: String, creator_id: Uuid) -> Uuid {
 }
 
 pub fn add_member(conn: &Connection, group_id: Uuid, user_id: Uuid) {
+    log::debug!("Adding member {} to group {}", user_id, group_id);
     conn.execute(
         "INSERT INTO group_members (group_id, user_id) VALUES (?, ?)",
         (group_id, user_id),
@@ -71,6 +74,7 @@ pub fn create_user(
     account_number: String,
     phone_number: Option<String>,
 ) -> Uuid {
+    log::debug!("Creating user: {}", name);
     conn.query_row(
         "INSERT INTO users (name, reg_number, account_number, phone_number) VALUES (?, ?, ?, ?) RETURNING id;",
         (name, reg_number, account_number, phone_number),
@@ -80,6 +84,7 @@ pub fn create_user(
 }
 
 pub fn fetch_user_name(conn: &Connection, user_id: Uuid) -> Option<String> {
+    log::debug!("Fetching name for user {}", user_id);
     conn.query_row("SELECT name FROM users WHERE id = ?", [user_id], |row| {
         row.get(0)
     })
@@ -88,6 +93,7 @@ pub fn fetch_user_name(conn: &Connection, user_id: Uuid) -> Option<String> {
 }
 
 pub fn fetch_group_name(conn: &Connection, group_id: Uuid) -> String {
+    log::debug!("Fetching name for group {}", group_id);
     conn.query_row("SELECT name FROM groups WHERE id = ?", [group_id], |row| {
         row.get(0)
     })
@@ -95,6 +101,7 @@ pub fn fetch_group_name(conn: &Connection, group_id: Uuid) -> String {
 }
 
 pub fn fetch_group_creator(conn: &Connection, group_id: Uuid) -> Option<Uuid> {
+    log::debug!("Fetching creator for group {}", group_id);
     conn.query_row(
         "SELECT creator_id FROM groups WHERE id = ?",
         [group_id],
@@ -105,6 +112,7 @@ pub fn fetch_group_creator(conn: &Connection, group_id: Uuid) -> Option<Uuid> {
 }
 
 pub fn fetch_invite_status(conn: &Connection, group_id: Uuid) -> bool {
+    log::debug!("Fetching invite status for group {}", group_id);
     conn.query_row(
         "SELECT enabled FROM group_invitations WHERE group_id = ? ORDER BY id DESC LIMIT 1",
         [group_id],
@@ -114,6 +122,7 @@ pub fn fetch_invite_status(conn: &Connection, group_id: Uuid) -> bool {
 }
 
 pub fn update_invite_status(conn: &Connection, group_id: Uuid, enabled: bool) {
+    log::debug!("Updating invite status for group {}: {}", group_id, enabled);
     conn.execute(
         "INSERT INTO group_invitations (group_id, enabled) VALUES (?, ?)",
         (group_id, enabled),
@@ -122,6 +131,7 @@ pub fn update_invite_status(conn: &Connection, group_id: Uuid, enabled: bool) {
 }
 
 pub fn join_group(conn: &Connection, group_id: Uuid, user_id: Uuid) {
+    log::debug!("User {} joining group {}", user_id, group_id);
     conn.execute(
         "INSERT OR IGNORE INTO group_members (group_id, user_id) VALUES (?, ?)",
         [group_id, user_id],
@@ -136,6 +146,7 @@ pub fn create_expense(
     description: Option<String>,
     amount: f64,
 ) -> Uuid {
+    log::debug!("Creating expense in group {} by user {}: {:?}, amount {}", group_id, user_id, description, amount);
     conn.query_row(
         "INSERT INTO expenses (group_id, user_id_source, description, amount) VALUES (?, ?, ?, ?) RETURNING id;",
         (group_id, user_id, description, amount),
@@ -145,6 +156,7 @@ pub fn create_expense(
 }
 
 pub fn fetch_group_member_ids(conn: &Connection, group_id: Uuid) -> Vec<Uuid> {
+    log::debug!("Fetching member IDs for group {}", group_id);
     let mut stmt = conn
         .prepare("SELECT user_id FROM group_members WHERE group_id = ?")
         .expect("Failed to prepare member ids query");
@@ -159,6 +171,7 @@ pub fn fetch_group_member_ids(conn: &Connection, group_id: Uuid) -> Vec<Uuid> {
 }
 
 pub fn add_expense_share(conn: &Connection, expense_id: Uuid, user_id: Uuid, amount: f64) {
+    log::debug!("Adding expense share: expense {}, user {}, amount {}", expense_id, user_id, amount);
     conn.execute(
         "INSERT INTO expense_shares (expense_id, user_id, amount_covered) VALUES (?, ?, ?)",
         (expense_id, user_id, amount),
@@ -167,6 +180,7 @@ pub fn add_expense_share(conn: &Connection, expense_id: Uuid, user_id: Uuid, amo
 }
 
 pub fn fetch_group_member_names(conn: &Connection, group_id: Uuid) -> Vec<String> {
+    log::debug!("Fetching member names for group {}", group_id);
     let mut stmt = conn
         .prepare("SELECT u.name FROM group_members gm JOIN users u ON gm.user_id = u.id WHERE gm.group_id = $1 ORDER BY u.name ASC")
         .expect("Failed to prepare member names query");
@@ -181,6 +195,7 @@ pub fn fetch_group_member_names(conn: &Connection, group_id: Uuid) -> Vec<String
 }
 
 pub fn fetch_group_member_identities(conn: &Connection, group_id: Uuid) -> Vec<(Uuid, String)> {
+    log::debug!("Fetching member identities for group {}", group_id);
     let mut stmt = conn
         .prepare("SELECT u.id, u.name FROM group_members gm JOIN users u ON gm.user_id = u.id WHERE gm.group_id = $1 ORDER BY u.name ASC")
         .expect("Failed to prepare member identities query");
@@ -202,6 +217,7 @@ pub fn remove_group_member(
     group_id: Uuid,
     user_id: Uuid,
 ) -> Result<(), duckdb::Error> {
+    log::debug!("Removing member {} from group {}", user_id, group_id);
     conn.execute(
         "DELETE FROM group_members WHERE group_id = ? AND user_id = ?",
         (group_id, user_id),
@@ -210,6 +226,7 @@ pub fn remove_group_member(
 }
 
 pub fn delete_expense(conn: &mut Connection, expense_id: Uuid) -> Result<(), duckdb::Error> {
+    log::debug!("Deleting expense {}", expense_id);
     conn.execute(
         "DELETE FROM expense_shares WHERE expense_id = ?",
         [expense_id],
@@ -219,6 +236,7 @@ pub fn delete_expense(conn: &mut Connection, expense_id: Uuid) -> Result<(), duc
 }
 
 pub fn close_group(conn: &mut Connection, group_id: Uuid) -> Result<(), duckdb::Error> {
+    log::debug!("Closing group {}", group_id);
     let tx = conn.transaction().map_err(|e| e)?;
 
     tx.execute("DELETE FROM expense_shares WHERE expense_id IN (SELECT id FROM expenses WHERE group_id = ?)", [group_id])?;
@@ -235,6 +253,7 @@ pub fn close_group(conn: &mut Connection, group_id: Uuid) -> Result<(), duckdb::
 }
 
 pub fn fetch_group_expenses(conn: &Connection, group_id: Uuid) -> Vec<ExpenseRecord> {
+    log::debug!("Fetching expenses for group {}", group_id);
     let mut stmt = conn
         .prepare("SELECT e.id, e.description, e.amount, e.user_id_source, u.name AS source_name, strftime(e.created_at, '%Y-%m-%d %H:%M:%S') AS created_at_str FROM expenses e JOIN users u ON e.user_id_source = u.id WHERE e.group_id = $1 ORDER BY e.created_at DESC")
         .expect("Failed to prepare expenses query");
@@ -256,6 +275,7 @@ pub fn fetch_group_expenses(conn: &Connection, group_id: Uuid) -> Vec<ExpenseRec
 }
 
 pub fn fetch_group_shares(conn: &Connection, group_id: Uuid) -> Vec<ShareRecord> {
+    log::debug!("Fetching shares for group {}", group_id);
     let mut stmt = conn
         .prepare("SELECT es.expense_id, es.user_id, es.amount_covered FROM expense_shares es JOIN expenses e ON es.expense_id = e.id WHERE e.group_id = $1")
         .expect("Failed to prepare shares query");
@@ -274,6 +294,7 @@ pub fn fetch_group_shares(conn: &Connection, group_id: Uuid) -> Vec<ShareRecord>
 }
 
 pub fn fetch_group_transactions(conn: &Connection, group_id: Uuid) -> Vec<(Uuid, Uuid, f64)> {
+    log::debug!("Fetching transactions for group {}", group_id);
     let mut stmt = conn
         .prepare("SELECT user_id_source, user_id_destination, amount FROM transactions WHERE group_id = ?")
         .expect("Failed to prepare transactions query");
@@ -292,6 +313,7 @@ pub fn fetch_group_transactions(conn: &Connection, group_id: Uuid) -> Vec<(Uuid,
 }
 
 pub fn fetch_user_current_state(conn: &Connection, group_id: Uuid, user_id: Uuid) -> f64 {
+    log::debug!("Fetching current state for user {} in group {}", user_id, group_id);
     conn.query_row(
         "SELECT 
             COALESCE((SELECT SUM(es.amount_covered) FROM expenses e LEFT JOIN expense_shares es ON e.id = es.expense_id WHERE e.group_id = ? AND e.user_id_source = ? AND e.user_id_source != es.user_id), 0.0) + 
@@ -316,6 +338,7 @@ pub struct UserBankInfo {
 }
 
 pub fn fetch_user_bank_info(conn: &Connection, user_id: Uuid) -> Option<UserBankInfo> {
+    log::debug!("Fetching bank info for user {}", user_id);
     conn.query_row(
         "SELECT name, reg_number, account_number, phone_number FROM users WHERE id = ?",
         [user_id],
@@ -332,6 +355,7 @@ pub fn fetch_user_bank_info(conn: &Connection, user_id: Uuid) -> Option<UserBank
 }
 
 pub fn add_unconfirmed_payment(conn: &mut Connection, group_id: Uuid, src_id: Uuid, dst_id: Uuid, amount: f64) {
+    log::debug!("Adding unconfirmed payment from {} to {} in group {}: {}", src_id, dst_id, group_id, amount);
     let tx = conn.transaction().expect("Failed to start transaction");
 
     let _transaction_id: Uuid = tx.query_row(
@@ -344,6 +368,7 @@ pub fn add_unconfirmed_payment(conn: &mut Connection, group_id: Uuid, src_id: Uu
 }
 
 pub fn confirm_transaction(conn: &mut Connection, transaction_id: Uuid) {
+    log::debug!("Confirming transaction {}", transaction_id);
     conn.execute(
         "INSERT INTO confirmed_transactions (transaction_id) VALUES (?)",
         [transaction_id],
@@ -351,11 +376,13 @@ pub fn confirm_transaction(conn: &mut Connection, transaction_id: Uuid) {
 }
 
 pub fn decline_transaction(conn: &mut Connection, transaction_id: Uuid) {
+    log::debug!("Declining transaction {}", transaction_id);
     conn.execute("DELETE FROM transactions WHERE id = ?", [transaction_id])
         .expect("Failed to decline transaction");
 }
 
 pub fn fetch_unconfirmed_transactions(conn: &Connection, group_id: Uuid, user_id: Uuid) -> Vec<(Uuid, Uuid, f64)> {
+    log::debug!("Fetching unconfirmed transactions for user {} in group {}", user_id, group_id);
     let mut stmt = conn
         .prepare("SELECT t.id, t.user_id_source, t.amount FROM transactions t WHERE t.group_id = ? AND t.user_id_destination = ? AND t.id NOT IN (SELECT transaction_id FROM confirmed_transactions)")
         .expect("Failed to prepare unconfirmed transactions query");
@@ -378,6 +405,7 @@ pub fn update_user_bank_info(
     user_id: Uuid,
     info: UserBankInfo,
 ) {
+    log::debug!("Updating bank info for user {}", user_id);
     conn.execute(
         "UPDATE users SET name = ?, reg_number = ?, account_number = ?, phone_number = ? WHERE id = ?",
         (info.name, info.reg_number, info.account_number, info.phone_number, user_id),
@@ -386,6 +414,7 @@ pub fn update_user_bank_info(
 }
 
 pub fn user_exists(conn: &Connection, user_id: Uuid) -> bool {
+    log::debug!("Checking if user {} exists", user_id);
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM users WHERE id = ?)",
         [user_id],

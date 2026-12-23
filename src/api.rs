@@ -86,6 +86,7 @@ async fn new_group(
     req: actix_web::HttpRequest,
     form: web::Form<NewGroupForm>,
 ) -> HttpResponse {
+    log::info!("Request to create new group: {}", form.group_name);
     let mut conn = match db.connect() {
         Ok(c) => c,
         Err(_) => {
@@ -132,6 +133,7 @@ async fn create_user(
     query: web::Query<CreateUserQuery>,
     form: web::Form<LoginRequest>,
 ) -> HttpResponse {
+    log::info!("Request to create user: {}", form.name);
     let mut conn = match db.connect() {
         Ok(c) => c,
         Err(_) => {
@@ -165,6 +167,7 @@ async fn login(
     auth: web::Data<Arc<AuthManager>>,
     req: web::Json<LoginRequest>,
 ) -> HttpResponse {
+    log::info!("Login request for user: {}", req.name);
     let mut conn = match db.connect() {
         Ok(c) => c,
         Err(_) => {
@@ -200,6 +203,7 @@ async fn me(
     auth: web::Data<Arc<AuthManager>>,
     req: actix_web::HttpRequest,
 ) -> HttpResponse {
+    log::info!("Request to get 'me' info");
     let cookie = req.cookie("auth_token");
 
     if let Some(c) = cookie {
@@ -237,6 +241,7 @@ async fn update_settings(
     form: web::Form<GroupSettingsForm>,
 ) -> HttpResponse {
     let group_id = path.into_inner();
+    log::info!("Request to update settings for group: {}", group_id);
     let mut conn = match db.connect() {
         Ok(c) => c,
         Err(_) => return HttpResponse::InternalServerError().finish(),
@@ -279,7 +284,7 @@ async fn join_group(
     req: actix_web::HttpRequest,
 ) -> HttpResponse {
     let group_id = path.into_inner();
-
+    log::info!("Request to join group: {}", group_id);
     // 1. Verify authentication
     let cookie = req.cookie("auth_token");
     let user_id = match cookie {
@@ -335,7 +340,7 @@ async fn remove_member(
     form: web::Form<RemoveMemberForm>,
 ) -> HttpResponse {
     let group_id = path.into_inner();
-
+    log::info!("Request to remove member {} from group {}", form.user_id, group_id);
     // 1. Verify authentication
     let cookie = req.cookie("auth_token");
     let user_id = match cookie {
@@ -382,7 +387,7 @@ async fn close_group(
     req: actix_web::HttpRequest,
 ) -> HttpResponse {
     let group_id = path.into_inner();
-
+    log::info!("Request to close group: {}", group_id);
     // 1. Verify authentication
     let cookie = req.cookie("auth_token");
     let user_id = match cookie {
@@ -429,6 +434,7 @@ async fn delete_expense(
     req: actix_web::HttpRequest,
 ) -> HttpResponse {
     let expense_id = path.into_inner();
+    log::info!("Request to delete expense: {}", expense_id);
     let mut conn = match db.connect() {
         Ok(c) => c,
         Err(_) => return HttpResponse::InternalServerError().finish(),
@@ -484,6 +490,7 @@ async fn create_expense(
     body: web::Bytes,
 ) -> HttpResponse {
     let group_id = path.into_inner();
+    log::info!("Request to create expense for group: {}", group_id);
     let mut conn = match db.connect() {
         Ok(c) => c,
         Err(_) => return HttpResponse::InternalServerError().finish(),
