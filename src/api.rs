@@ -34,22 +34,36 @@ struct NewGroupForm {
     group_name: String,
 }
 
-fn deserialize_one_or_many<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum OneOrMany<T> {
-        One(T),
-        Many(Vec<T>),
+struct PayersVisitor;
+
+impl<'de> serde::de::Visitor<'de> for PayersVisitor {
+    type Value = Vec<String>;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a map of form fields")
     }
 
-    match OneOrMany::<T>::deserialize(deserializer)? {
-        OneOrMany::One(v) => Ok(vec![v]),
-        OneOrMany::Many(v) => Ok(v),
+    fn visit_map<M>(self, mut map: M) -> Result<Self::Value, M::Error>
+    where
+        M: serde::de::MapAccess<'de>,
+    {
+        let mut res: Vec<String> = Vec::new();
+
+        while let Some((key, value)) = map.next_entry::<String, String>()? {
+            if key == "payers" {
+                res.push(value);
+            }
+        }
+
+        Ok(res)
     }
+}
+
+fn deserialize_payers<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    deserializer.deserialize_map(PayersVisitor)
 }
 
 #[derive(Debug, Deserialize)]
@@ -57,7 +71,11 @@ struct CreateExpenseForm {
     description: String,
     amount: f64,
     everyone_pays: Option<String>,
-    #[serde(default)]
+    #[serde(
+        default,
+        flatten,
+        deserialize_with = "deserialize_payers"
+    )]
     payers: Vec<String>,
 }
 
