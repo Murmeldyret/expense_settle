@@ -34,22 +34,36 @@ struct NewGroupForm {
     group_name: String,
 }
 
-fn deserialize_one_or_many<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum OneOrMany<T> {
-        One(T),
-        Many(Vec<T>),
+struct PayersVisitor;
+
+impl<'de> serde::de::Visitor<'de> for PayersVisitor {
+    type Value = Vec<String>;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a map of form fields")
     }
 
-    match OneOrMany::<T>::deserialize(deserializer)? {
-        OneOrMany::One(v) => Ok(vec![v]),
-        OneOrMany::Many(v) => Ok(v),
+    fn visit_map<M>(self, mut map: M) -> Result<Self::Value, M::Error>
+    where
+        M: serde::de::MapAccess<'de>,
+    {
+        let mut res: Vec<String> = Vec::new();
+
+        while let Some((key, value)) = map.next_entry::<String, String>()? {
+            if key == "payers" {
+                res.push(value);
+            }
+        }
+
+        Ok(res)
     }
+}
+
+fn deserialize_payers<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    deserializer.deserialize_map(PayersVisitor)
 }
 
 #[derive(Debug, Deserialize)]
@@ -57,7 +71,11 @@ struct CreateExpenseForm {
     description: String,
     amount: f64,
     everyone_pays: Option<String>,
-    #[serde(default)]
+    #[serde(
+        default,
+        flatten,
+        deserialize_with = "deserialize_payers"
+    )]
     payers: Vec<String>,
 }
 
@@ -86,6 +104,7 @@ async fn new_group(
     req: actix_web::HttpRequest,
     form: web::Form<NewGroupForm>,
 ) -> HttpResponse {
+    log::info!("Request to create new group: {}", form.group_name);
     let mut conn = match db.connect() {
         Ok(c) => c,
         Err(_) => {
@@ -132,6 +151,7 @@ async fn create_user(
     query: web::Query<CreateUserQuery>,
     form: web::Form<LoginRequest>,
 ) -> HttpResponse {
+    log::info!("Request to create user: {}", form.name);
     let mut conn = match db.connect() {
         Ok(c) => c,
         Err(_) => {
@@ -165,6 +185,7 @@ async fn login(
     auth: web::Data<Arc<AuthManager>>,
     req: web::Json<LoginRequest>,
 ) -> HttpResponse {
+    log::info!("Login request for user: {}", req.name);
     let mut conn = match db.connect() {
         Ok(c) => c,
         Err(_) => {
@@ -200,6 +221,7 @@ async fn me(
     auth: web::Data<Arc<AuthManager>>,
     req: actix_web::HttpRequest,
 ) -> HttpResponse {
+    log::info!("Request to get 'me' info");
     let cookie = req.cookie("auth_token");
 
     if let Some(c) = cookie {
@@ -237,6 +259,7 @@ async fn update_settings(
     form: web::Form<GroupSettingsForm>,
 ) -> HttpResponse {
     let group_id = path.into_inner();
+    log::info!("Request to update settings for group: {}", group_id);
     let mut conn = match db.connect() {
         Ok(c) => c,
         Err(_) => return HttpResponse::InternalServerError().finish(),
@@ -279,7 +302,7 @@ async fn join_group(
     req: actix_web::HttpRequest,
 ) -> HttpResponse {
     let group_id = path.into_inner();
-
+    log::info!("Request to join group: {}", group_id);
     // 1. Verify authentication
     let cookie = req.cookie("auth_token");
     let user_id = match cookie {
@@ -335,7 +358,7 @@ async fn remove_member(
     form: web::Form<RemoveMemberForm>,
 ) -> HttpResponse {
     let group_id = path.into_inner();
-
+    log::info!("Request to remove member {} from group {}", form.user_id, group_id);
     // 1. Verify authentication
     let cookie = req.cookie("auth_token");
     let user_id = match cookie {
@@ -382,7 +405,7 @@ async fn close_group(
     req: actix_web::HttpRequest,
 ) -> HttpResponse {
     let group_id = path.into_inner();
-
+    log::info!("Request to close group: {}", group_id);
     // 1. Verify authentication
     let cookie = req.cookie("auth_token");
     let user_id = match cookie {
@@ -429,6 +452,7 @@ async fn delete_expense(
     req: actix_web::HttpRequest,
 ) -> HttpResponse {
     let expense_id = path.into_inner();
+    log::info!("Request to delete expense: {}", expense_id);
     let mut conn = match db.connect() {
         Ok(c) => c,
         Err(_) => return HttpResponse::InternalServerError().finish(),
@@ -484,6 +508,7 @@ async fn create_expense(
     body: web::Bytes,
 ) -> HttpResponse {
     let group_id = path.into_inner();
+    log::info!("Request to create expense for group: {}", group_id);
     let mut conn = match db.connect() {
         Ok(c) => c,
         Err(_) => return HttpResponse::InternalServerError().finish(),

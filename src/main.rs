@@ -18,6 +18,8 @@ mod middleware;
 #[actix_web::main]
 async fn main() -> std::io::Result<()> {
     dotenv().ok();
+    env_logger::init();
+    log::info!("Starting application...");
 
     let db_path = get_db_path();
 
